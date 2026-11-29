@@ -73,7 +73,7 @@ class worker {
   void run() {
     ::faio::detail::large_frame_pool_binding large_frames{shared_.frame_pool()};
     ::faio::detail::coroutine_frame_cache_scope frame_cache;
-    faio::log::logger()->debug("worker {} started", worker_id_);
+    faio::log::logger().debug("worker {} started", worker_id_);
     while (!shutdown_) {
       ++tick_;
       global_check_pending_ =
@@ -136,7 +136,7 @@ class worker {
       frame_cache.cache().flush();
       sleep();
     }
-    faio::log::logger()->debug("worker {} stop", worker_id_);
+    faio::log::logger().debug("worker {} stop", worker_id_);
   }
 
  private:

@@ -236,7 +236,7 @@ int main(int argc, char** argv) {
           .set_num_workers(1)
           .set_max_blocking_threads(4)
           .build();
-  faio::log::logger()->set_level(spdlog::level::off);
+  faio::log::logger().set_level(faio::log::level::off);
   context ctx{config};
   std::cout << "scenario,ns_per_op,p50_ns,p99_ns,p999_ns,max_ns,operations\n";
   result calibration{n};

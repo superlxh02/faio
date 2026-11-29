@@ -35,7 +35,7 @@ faio::task<void> background(std::shared_ptr<faio::sync::latch> started) {
             throw std::logic_error("后台任务应因入口返回而收到停止请求");
 
           co_await faio::this_coro::yield();
-          faio::log::logger()->info("后台清理完成");
+          faio::log::logger().info("后台清理完成");
         });
   } catch (const faio::operation_cancelled&) {
     /** @brief 后台任务在此处理预期的协作停止，此时异步清理已经完成。 */
@@ -54,6 +54,6 @@ faio::task<void> background(std::shared_ptr<faio::sync::latch> started) {
   auto started = std::make_shared<faio::sync::latch>(1);
   faio::spawn_detached(background(started));
   co_await started->wait();
-  faio::log::logger()->info("入口准备返回");
+  faio::log::logger().info("入口准备返回");
   co_return 0;
 }

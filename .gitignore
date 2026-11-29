@@ -38,6 +38,7 @@ __pycache__/
 !.gitignore
 !.clang-format
 !.clangd
+!.agents/
 !.devcontainer/
 !.gitattributes
 !.github/

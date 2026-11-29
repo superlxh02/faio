@@ -3,7 +3,6 @@
  * @brief 异步任务入门示例。
  */
 #include <chrono>
-#include <iostream>
 
 #if defined(FAIO_EXPERIMENTAL_HAS_REFLECTION) && FAIO_EXPERIMENTAL_HAS_REFLECTION
 #include <meta>
@@ -43,6 +42,6 @@ faio::task<int> answer() {
 /** @brief 在同步入口等待 answer 完成，然后打印 42。 */
 int main() {
   const auto result = faio::block_on(answer());
-  std::cout << "The answer is " << result << '\n';
+  faio::log::logger().info("The answer is {}", result);
   return result == 42 ? 0 : 1;
 }

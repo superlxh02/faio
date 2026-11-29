@@ -3,7 +3,7 @@
 GROUPS = [
  ('tasks','协程与并发','任务创建、启动、汇合、竞速和结构化作用域。'),
  ('runtime','运行时与配置','运行时模式、容量、生命周期与当前协程查询。'),
- ('network','网络 I/O','TCP、UDP、地址、解析和套接字配置。'),
+ ('network','网络 I/O','TCP、UDP、Unix 域端点、地址解析和套接字配置。'),
  ('filesystem','文件与目录','文件读写、路径操作、元数据和目录枚举。'),
  ('time','时间与超时','单调时钟等待、周期定时器和 I/O deadline。'),
  ('sync','协程同步','互斥锁、信号量、条件变量、闩、屏障和 MPSC 通道。'),
@@ -54,7 +54,7 @@ TYPE_HEADERS = {
     'faio/runtime/instance.hpp': ('faio::anchored_runtime', 'faio::runtime::current_thread_runtime',
                                   'faio::runtime::multi_thread_runtime'),
     'faio/runtime/default.hpp': ('faio::config_builder', 'faio::runtime::config'),
-    'faio/net/address.hpp': ('faio::net::socket_addr', 'faio::net::ipv4_addr', 'faio::net::ipv6_addr',
+    'faio/net/address.hpp': ('faio::net::endpoint', 'faio::net::ipv4_addr', 'faio::net::ipv6_addr',
                              'faio::net::host_port'),
     'faio/net/tcp.hpp': ('faio::net::tcp_stream', 'faio::net::tcp_listener', 'faio::net::tcp_socket',
                          'faio::net::tcp_stream::read_half', 'faio::net::tcp_stream::write_half',
@@ -63,6 +63,9 @@ TYPE_HEADERS = {
                          'faio::io::io_context', 'faio::io::readiness'),
     'faio/net/udp.hpp': ('faio::net::udp_socket', 'faio::net::datagram_message', 'faio::net::datagram_send',
                          'faio::net::owned_datagram'),
+    'faio/net/local.hpp': ('faio::net::unix::endpoint', 'faio::net::unix::unix_stream',
+                           'faio::net::unix::unix_listener', 'faio::net::unix::unix_datagram',
+                           'faio::net::unix::unix_socket', 'faio::net::unix::peer_credentials'),
     'faio/fs/file.hpp': ('faio::fs::file', 'faio::fs::open_options', 'faio::fs::seek_from'),
     'faio/fs/directory.hpp': ('faio::fs::directory_reader', 'faio::fs::dir_entry'),
     'faio/fs/path.hpp': ('faio::fs::file_metadata', 'faio::fs::permissions', 'faio::fs::dir_builder',
@@ -77,6 +80,9 @@ TYPE_HEADERS = {
     'faio/io/native.hpp': ('faio::io::unix::owned_fd', 'faio::io::unix::async_fd',
                            'faio::io::unix::async_fd_ready_guard'),
     'faio/common/error.hpp': ('faio::error', 'faio::error_context', 'faio::operation_cancelled'),
+    'faio/log/logger.hpp': ('faio::log::logger_type', 'faio::log::logger_options',
+                           'faio::log::console_options', 'faio::log::file_options',
+                           'faio::log::logging_error'),
 }
 PUBLIC_HEADERS = {public: header for header, types in TYPE_HEADERS.items() for public in types}
 
@@ -119,6 +125,11 @@ UDP_SOCKET_MEMBERS = SOCKET_ACCESS | SOCKET_BUFFERS | IP_OPTIONS | BIND_OPTIONS 
 }
 
 EXPORTS = [
+ export('faio::log::logger_type','errors','独立的同步日志器，支持终端、文件与级别过滤。',note='记录、刷新和配置操作支持并发调用；对象不可复制或移动。',example='faio::log::logger_options options;\noptions.name = "client";\noptions.files.push_back({.path = "client.log"});\nfaio::log::logger_type logger{options};\nlogger.info("connected to {}", "127.0.0.1:8080");\nlogger.flush();'),
+ export('faio::log::console_options','errors','终端输出配置。',members=[],initializers=True,fields={'enabled':'是否启用终端输出；默认启用。','stream':'终端输出流；默认 standard_error。','color':'终端颜色策略；默认 automatic。','min_level':'终端输出的最低日志级别；默认 trace，与日志器级别共同过滤。'}),
+ export('faio::log::file_options','errors','普通文件或按大小轮转的文件输出配置。',members=[],initializers=True,fields={'path':'日志文件路径；不能为空或含内嵌 NUL。','truncate':'普通文件是否在配置时清空；默认追加，轮转文件不支持清空选项。','max_size':'按字节计的轮转阈值；零表示普通文件。','max_files':'轮转时保留的历史文件数量；默认 3。','min_level':'此文件输出的最低日志级别；默认 trace，与日志器级别共同过滤。'}),
+ export('faio::log::logger_options','errors','日志器名称、行格式、级别和各输出的完整配置。',members=[],initializers=True,fields={'name':'日志器名称；默认 faio，行格式中的 %n 使用此值。','min_level':'日志器的最低日志级别；默认 info，off 关闭记录。','pattern':'所有输出的行格式；%v 为消息，%l 为级别，%n 为日志器名称，%t 为线程编号。','flush_level':'达到此级别时自动刷新所有输出；默认 warn，off 关闭自动刷新。','console':'终端配置；默认启用 stderr 并自动检测颜色。','files':'文件输出配置集合；默认没有文件输出，可与终端同时启用。'}),
+ export('faio::log::logging_error','errors','日志配置或输出失败时抛出的异常。',members=[],bases=True,note='继承 std::runtime_error 的构造函数和 what()；消息格式化失败使用标准库异常类型。'),
  export('faio::stdio::stdin_stream','stdio','借用进程标准输入的共享协程流。',members=['stdin_stream','read','read_line'],note='读取由阻塞服务执行；借用缓冲保留到等待完成。'),
  export('faio::stdio::stdout_stream','stdio','借用进程标准输出的协程流。',members=['stdout_stream','write','write_all','flush']),
  export('faio::stdio::stderr_stream','stdio','借用进程标准错误的协程流。',members=['stderr_stream','write','write_all','flush']),
@@ -127,14 +138,20 @@ EXPORTS = [
  export('faio::scope_context','tasks','scope 回调中用于派生和停止子任务的作用域。',source='faio::basic_scope_context',concrete=True,bindings={'S':'default_scheduler'},members=['spawn','request_stop','stop_token']),
  export('faio::config_builder','runtime','在运行时启动前构造和验证运行配置。',note='先配置再调用 block_on/spawn。配置运行时后再次修改 builder 不影响已经启动的服务。'),
  export('faio::runtime::config','runtime','由 config_builder::build() 返回的配置值。',source='faio::runtime::detail::runtime_config',members=[],note='优先通过 config_builder 设置配置；配置对象可以按值传入 runtime::configure。'),
- export('faio::net::tcp_stream','network','已经连接的全双工 TCP 字节流。',source='faio::net::detail::tcp_stream',members=TCP_STREAM_MEMBERS,bindings={'Stream':'tcp_stream','Addr':'socket_addr'},note='同一连接可同时进行一个读和一个写；同方向冲突返回 EBUSY。非空读取返回 0 才表示 EOF。',example='auto stream = co_await faio::net::tcp_stream::connect(*address);\nif (!stream) co_return;\nchar buffer[4096];\nauto count = co_await stream->read(buffer);'),
- export('faio::net::tcp_listener','network','TCP 监听器和异步连接接纳接口。',source='faio::net::detail::tcp_listener',members=TCP_LISTENER_MEMBERS,bindings={'Listener':'tcp_listener','Stream':'tcp_stream','Addr':'socket_addr'},example='auto listener = faio::net::tcp_listener::bind(*address);\nif (!listener) co_return;\nauto accepted = co_await listener->accept();'),
+ export('faio::net::tcp_stream','network','已经连接的全双工 TCP 字节流。',source='faio::net::detail::tcp_stream',members=TCP_STREAM_MEMBERS,bindings={'Stream':'tcp_stream','Addr':'endpoint'},note='同一连接可同时进行一个读和一个写；同方向冲突返回 EBUSY。非空读取返回 0 才表示 EOF。',example='auto stream = co_await faio::net::tcp_stream::connect("example.com:443");\nif (!stream) co_return;\nchar buffer[4096];\nauto count = co_await stream->read(buffer);'),
+ export('faio::net::tcp_listener','network','TCP 监听器和异步连接接纳接口。',source='faio::net::detail::tcp_listener',members=TCP_LISTENER_MEMBERS,bindings={'Listener':'tcp_listener','Stream':'tcp_stream','Addr':'endpoint'},example='auto listener = faio::net::tcp_listener::bind("127.0.0.1:8080");\nif (!listener) co_return;\nauto accepted = co_await listener->accept();'),
  export('faio::net::tcp_socket','network','连接前可配置选项的 TCP 套接字。',source='faio::net::detail::tcp_socket',members=TCP_SOCKET_MEMBERS,bindings={'T':'tcp_socket'}),
- export('faio::net::udp_socket','network','连接态和非连接态 UDP 数据报套接字。',source='faio::net::detail::udp_socket',members=UDP_SOCKET_MEMBERS,bindings={'Datagram':'udp_socket','Addr':'socket_addr'},note='UDP 零长度数据报是有效消息，不能按 TCP EOF 处理。'),
- export('faio::net::socket_addr','network','包含 IP 地址、端口和 IPv6 scope id 的值类型。',source='faio::net::detail::socket_addr',exclude=['numeric_parse','capacity']),
+ export('faio::net::udp_socket','network','连接态和非连接态 UDP 数据报套接字。',source='faio::net::detail::udp_socket',members=UDP_SOCKET_MEMBERS,bindings={'Datagram':'udp_socket','Addr':'endpoint'},note='UDP 零长度数据报是有效消息，不能按 TCP EOF 处理。'),
+ export('faio::net::endpoint','network','包含 IP 地址、端口和 IPv6 scope id 的值类型。',source='faio::net::detail::endpoint',exclude=['numeric_parse','capacity']),
  export('faio::net::ipv4_addr','network','IPv4 地址值。',source='faio::net::detail::ipv4_addr'),
  export('faio::net::ipv6_addr','network','IPv6 地址值。',source='faio::net::detail::ipv6_addr'),
  export('faio::net::host_port','network','用于主机名解析的 host/service 参数值。',source='faio::net::detail::host_port',fields={'host':'主机名或数字 IP；按值保存。','service':'服务名或端口的字符串形式。'}),
+ export('faio::net::unix::endpoint','network','拥有 pathname、Linux abstract 名字或未命名状态的 Unix 域端点。',source='faio::net::unix::detail::endpoint',exclude=['capacity','set_length'],note='仅在非 Windows 平台提供；pathname 文件由调用方删除。'),
+ export('faio::net::unix::unix_stream','network','已连接的 Unix 域全双工字节流。',source='faio::net::unix::detail::unix_stream',members={'connect','pair','peer_credentials','local_addr','peer_addr','read','read_exact','write','write_all','shutdown','close','context','as_native_handle','from_native','into_native','readable','writable'},bindings={'Stream':'unix_stream','Addr':'faio::net::unix::endpoint'},note='仅在非 Windows 平台提供；路径文本在调用时复制。'),
+ export('faio::net::unix::unix_listener','network','Unix 域监听器与异步连接接纳接口。',source='faio::net::unix::detail::unix_listener',members={'bind','accept','try_accept','accept_many','local_addr','close','context','as_native_handle','from_native','into_native'},bindings={'Listener':'unix_listener','Stream':'unix_stream','Addr':'faio::net::unix::endpoint'},note='pathname 文件由调用方删除，不覆盖已存在的路径。'),
+ export('faio::net::unix::unix_datagram','network','Unix 域数据报套接字。',source='faio::net::unix::detail::unix_datagram',members={'bind','connect','pair','unbound','local_addr','peer_addr','send','send_to','recv','recv_from','share','shutdown','close','context','as_native_handle','from_native','into_native'},bindings={'Datagram':'unix_datagram','Addr':'faio::net::unix::endpoint'},note='仅在非 Windows 平台提供；每次发送和接收保留数据报边界。'),
+ export('faio::net::unix::unix_socket','network','可先配置并绑定本地路径的 Unix 域 socket。',source='faio::net::unix::detail::unix_socket',members={'stream','datagram','bind','listen','connect','into_datagram','local_addr','close','as_native_handle','from_native','into_native'},bindings={'T':'unix_socket','Addr':'faio::net::unix::endpoint'}),
+ export('faio::net::unix::peer_credentials','network','已连接 Unix 域 socket 对端的内核身份。',source='faio::net::unix::detail::peer_credentials',members=[],fields={'uid':'对端用户身份编号。','gid':'对端用户组身份编号。','pid':'平台支持时提供对端进程编号，否则为空。'}),
  export('faio::fs::file','filesystem','异步文件句柄，支持游标读写、显式偏移和持久化。',exclude=['resource'],note='借用缓冲区必须保留到操作完成；同一逻辑游标上的操作应协调顺序。',example='auto opened = co_await faio::fs::file::open("data.txt");\nif (!opened) co_return;\nchar buffer[1024];\nauto count = co_await opened->read(buffer);'),
  export('faio::fs::open_options','filesystem','可组合的文件打开、创建、追加和截断选项。',exclude=['flags','append_enabled','permissions']),
  export('faio::fs::directory_reader','filesystem','以流式方式逐条枚举目录。'),
@@ -171,9 +188,9 @@ EXPORTS = [
 EXPORTS += [
  export('faio::error_context','errors','由错误共享持有的不可变诊断上下文。',members=[],fields={'message':'拥有型可读诊断文本。','native_reasons':'后端原生原因码，按提取顺序保存。','verify_code':'可选证书验证结果码。','cause':'底层原因及其错误域、进度和上下文。','process_id':'关联子进程的原生标识。','process_exit_code':'已观察到的原生进程退出码。','process_signal':'导致POSIX子进程退出的信号。','captured_stdout':'失败前保留的标准输出字节。','captured_stderr':'失败前保留的标准错误字节。','stdout_truncated':'标准输出是否因保留上限截断。','stderr_truncated':'标准错误是否因保留上限截断。'}),
  export('faio::net::accept_options','network','控制新接纳连接的首次 I/O 上下文归属。',members=[],fields={'placement':'归属策略；默认 balanced，在同一运行时的活跃上下文间轮转。','target':'仅 explicit_context 策略使用；必须非空且未停止。'}),
- export('faio::net::datagram_message','network','数据报接收结果与截断标志。',source='faio::net::detail::datagram_message',concrete=True,bindings={'Addr':'socket_addr'},fields={'copied_bytes':'实际复制到负载缓冲区的字节数。','peer':'发送方地址。','truncated':'负载因缓冲空间不足而被截断。','control_truncated':'辅助控制数据被截断。','control_bytes':'实际收到的控制信息字节数。','flags':'本次接收的原生消息标志。'}),
- export('faio::net::datagram_send','network','批量发送中一个借用数据报的描述。',source='faio::net::detail::datagram_send',concrete=True,bindings={'Addr':'socket_addr'},fields={'bytes':'发送的只读负载，须保留到操作完成。','peer':'可选目的地址；连接态 socket 可省略。'}),
- export('faio::net::owned_datagram','network','拥有缓冲区的数据报接收结果。',source='faio::net::detail::owned_datagram',concrete=True,bindings={'Addr':'socket_addr'},fields={'buffer':'完成后归还的拥有型缓冲区。','message':'负载量、来源地址及截断信息。'}),
+ export('faio::net::datagram_message','network','数据报接收结果与截断标志。',source='faio::net::detail::datagram_message',concrete=True,bindings={'Addr':'endpoint'},fields={'copied_bytes':'实际复制到负载缓冲区的字节数。','peer':'发送方地址。','truncated':'负载因缓冲空间不足而被截断。','control_truncated':'辅助控制数据被截断。','control_bytes':'实际收到的控制信息字节数。','flags':'本次接收的原生消息标志。'}),
+ export('faio::net::datagram_send','network','批量发送中一个借用数据报的描述。',source='faio::net::detail::datagram_send',concrete=True,bindings={'Addr':'endpoint'},fields={'bytes':'发送的只读负载，须保留到操作完成。','peer':'可选目的地址；连接态 socket 可省略。'}),
+ export('faio::net::owned_datagram','network','拥有缓冲区的数据报接收结果。',source='faio::net::detail::owned_datagram',concrete=True,bindings={'Addr':'endpoint'},fields={'buffer':'完成后归还的拥有型缓冲区。','message':'负载量、来源地址及截断信息。'}),
  export('faio::net::owned_native_socket','network','平台原生 socket 的移动独占 RAII 所有者。',source='faio::net::detail::owned_native_socket',exclude=['validate_import']),
  export('faio::io::borrowed_buffer','io','显式声明借用可写字节范围的 I/O 参数。',fields={'bytes':'在操作完成前保持内存与地址有效的字节视图。'}),
  export('faio::io::readiness','io','资源就绪观察结果。',note='就绪只是提示；仍需通过非阻塞操作判断实际能否读取或写入。'),
@@ -231,10 +248,13 @@ for direction, action in [('read_half', '读'), ('write_half', '写')]:
             owner + '::' + name, 'network', 'TcpStream::' + factory + ' 返回的' + action + '半部。',
             source='faio::net::detail::' + source, parent=owner, concrete=True, exclude=excluded,
             fields={'address_type':'底层 TCP 连接的地址类型。'} if direction == 'write_half' else {},
-            bindings={'Stream':'tcp_stream', 'Addr':'socket_addr', 'Owned':str(owned).lower()},
+            bindings={'Stream':'tcp_stream', 'Addr':'endpoint', 'Owned':str(owned).lower()},
         ))
 
 ENUMS = [
+ ('faio::log','level','errors','日志严重程度与关闭输出选项。',{'trace':'跟踪信息。','debug':'调试信息。','info':'一般信息。','warn':'警告。','error':'错误。','critical':'严重错误。','off':'禁用输出；作为消息级别时不记录。'}),
+ ('faio::log','console_stream','errors','终端输出流。',{'standard_output':'进程标准输出 stdout。','standard_error':'进程标准错误 stderr。'}),
+ ('faio::log','color_mode','errors','终端颜色策略。',{'automatic':'按终端能力自动检测颜色。','always':'始终启用颜色。','never':'禁用颜色。'}),
  ('faio','task_outcome_status','tasks','任务终态的类别。',{'VALUE':'成功完成。','ERROR_VALUE':'抛出异常。','STOPPED':'协作停止。'}),
  ('faio','task_stop_reason','tasks','工作停止时的原因。',{'REQUESTED':'工作已接收到停止请求。','NOT_STARTED':'停止时还未启动。'}),
  ('faio','group_error_policy','tasks','子任务失败时对同一组其他工作的处理。',{'FAIL_FAST':'首次失败请求其他工作停止。','COLLECT_ALL':'继续收集各分支的终态。'}),
@@ -266,7 +286,7 @@ FUNCTION_GROUPS = [
       'symlink','create_dir','create_dir_all','remove_dir','remove_dir_all','copy','read','read_to_string','write']),
  dict(source='faio::time',public='faio::time',group='time',members=['sleep','sleep_until','interval','interval_at','timeout','timeout_at']),
  dict(source='faio::io',public='faio::io',group='io',members=['take','chain','split','read_exact','write_all','write_all_buf','read_to_end','read_to_string','copy','copy_bidirectional','read_until','read_line','lines','split_by_delimiter','empty','repeat','sink','duplex','current_context']),
- dict(source='faio::log',public='faio::log',group='errors',members=['logger']),
+ dict(source='faio::log',public='faio::log',group='errors',members=['logger','configure','set_level','get_level','should_log','set_pattern','flush_on','get_flush_level','flush','log','trace','debug','info','warn','error','critical']),
 ]
 
 # Each entry is brief, completion/result semantics, and optional constraints.
@@ -322,10 +342,10 @@ METHODS = {
  'async_io':('执行非阻塞回调，暂不可用时等待就绪后重试。','等待后返回回调的 expected 结果。','回调与参数跨挂起保存；回调本身必须是短非阻塞操作。'),
  'into_native':('导出原生资源并转移所有权。','成功返回 expected<owned_native_socket> 或相应的原生拥有者。','在途操作未完成时可能失败，导出后原包装不再拥有资源。'),
  'from_native':('接管已拥有的原生资源。','成功返回对应资源包装的 expected 结果。','会验证资源类型与上下文；失败遵循 RAII 所有权约定。'),
- 'connect':('连接目标地址或主机名。','TCP 等待后返回 expected<TcpStream>；UDP 等待后返回 expected<void>。','主机名重载先解析地址；数字地址重载直接发起连接。'),
- 'bind':('把套接字绑定到地址并按类型建立监听或数据报资源。','数字地址工厂同步返回 expected 对象；主机名重载等待后返回 expected 对象。'),
+ 'connect':('连接目标端点或主机名。','TCP 等待后返回 expected<tcp_stream>；UDP 等待后返回 expected<void>。','数字端点不执行 DNS；主机名经 resolver 解析。'),
+ 'bind':('把套接字绑定到本地端点。','端点与数字字符串重载同步返回 expected；host_port 重载等待后返回 expected。'),
  'listen':('把已绑定的 TCP socket 转为监听器。','成功返回 expected<TcpListener>，转移 socket 所有权。'),
- 'accept':('等待并接纳一个连接。','等待后为 expected<pair<TcpStream,SocketAddr>>；Unix 重载使用相应流与地址。'),
+ 'accept':('等待并接纳一个连接。','等待后为 expected<pair<TcpStream,endpoint>>；Unix 重载使用相应流与地址。'),
  'accept_many':('在有界批次内接纳多个连接。','等待后返回连接结果集合的 expected 值。','批量上限限制一次处理量，不表示全局连接上限。'),
  'new_v4':('创建尚未连接的 IPv4 套接字。','返回 expected<TcpSocket> 或对应类型，失败含系统错误。'),
  'new_v6':('创建尚未连接的 IPv6 套接字。','返回 expected<TcpSocket> 或对应类型。'),
@@ -347,7 +367,7 @@ METHODS = {
  'recv_buf':('把数据报接收到读缓冲的可写尾部。','等待后返回字节数的 expected 结果。'),
  'recv_buf_from':('接收数据报到读缓冲，同时保留来源地址。','等待后返回包含字节数与来源地址的 expected 结果。'),
  'write_zc':('请求零拷贝或等价发送。','等待后返回实际传输量的 expected 结果。','是否使用零拷贝受后端与平台能力限制。'),
- 'lookup_host':('异步解析主机名和服务，得到可尝试的地址列表。','等待后返回 expected<vector<SocketAddr>>，保持解析结果顺序。','数字地址可走快路径；名称解析错误具有独立 resolver 错误域。'),
+ 'lookup_host':('异步解析主机名和服务，得到可尝试的地址列表。','等待后返回 expected<vector<endpoint>>，保持解析结果顺序。','数字地址可走快路径；名称解析错误具有独立 resolver 错误域。'),
  'open':('按选项打开文件。','等待后返回 expected<File>。','未指定选项的便捷重载以只读模式打开已有文件。'),
  'create':('创建或截断一个可写文件。','等待后返回 expected<File>。','已有文件内容会被截断；需要拒绝覆盖时使用 OpenOptions::create_new。'),
  'read_at':('在显式文件偏移读取，不推进逻辑游标。','等待后返回 expected<size_t> 或拥有型 io_transfer。'),
@@ -454,7 +474,7 @@ METHODS = {
  'native_code':('读取原生错误码。','返回 int64_t。'),
  'value':('读取错误码或权限数值。','返回当前对象的值，具体类型见签名。'),
  'message':('读取可读错误说明。','返回 string_view，视图不拥有字符串。'),
- 'logger':('获取 faio 独立的 spdlog 日志实例。','返回 const shared_ptr<spdlog::logger>&；默认 info 级别，输出到 stderr。','并发记录前完成 sink 配置，不要并发修改 sink 容器。'),
+ 'logger':('获取默认的 faio 日志器。','返回 logger_type&，引用在进程退出前保持有效。','默认日志器由局部静态对象持有；可通过返回对象或 faio::log 的函数配置和记录日志。'),
 }
 
 PARAMETERS = {
@@ -466,9 +486,9 @@ PARAMETERS = {
  'f':'需要调用的函数对象。',
  'options':'本次操作的选项值，默认值保持当前接口声明所示行为。',
  'context':'目标 I/O 上下文；省略时使用当前上下文。资源创建后不会因协程迁移而改变归属。',
- 'address':'目标 SocketAddr；对 send_to 是接收方，对 bind 是本地绑定地址。',
+ 'address':'目标 endpoint；对 send_to 是接收方，对 bind 是本地绑定地址。',
  'addresses':'按输入次序尝试的地址集合，至少应有一个有效地址。',
- 'endpoint':'按值保存的 HostPort，包含主机名和服务名/端口。',
+ 'endpoint':'目标端点或拥有的主机名与端口参数，具体类型见当前重载。',
  'backlog':'内核待接纳连接队列的长度提示，默认 SOMAXCONN。',
  'target':'接纳后新连接使用的目标 I/O 上下文。',
  'maximum':'本次批量处理的最大消息或连接数；不是全局容量。',
@@ -578,8 +598,8 @@ METHODS.update({
  'is_unspecified':('判断是否为未指定地址。','IPv4 0.0.0.0 或 IPv6 :: 时返回 true。'),
  'octets':('以网络顺序取得四个 IPv4 字节。','返回 array<uint8_t,4>。'),
  'parse':('从文本解析数字 IP 或 IP:port 端点。','返回对应地址类型的 expected 结果；非法格式返回错误。','不执行 DNS 查询；名称解析使用 lookup_host。IPv6 带端口时使用 [::1]:8080 形式。'),
- 'numeric_parse':('解析数字主机地址与端口。','返回 expected<SocketAddr>，不会发起主机名查询。'),
- 'to_string':('把地址格式化为字符串。','返回拥有型 string；SocketAddr 包含端口，IPv6 使用方括号。'),
+ 'numeric_parse':('解析数字主机地址与端口。','返回 expected<endpoint>，不会发起主机名查询。'),
+ 'to_string':('把地址格式化为字符串。','返回拥有型 string；endpoint 包含端口，IPv6 使用方括号。'),
  'family':('取得原生地址协议族。','返回 AF_INET 或 AF_INET6。'),
  'ip':('取得端点的 IP 部分。','返回 variant<Ipv4Addr,Ipv6Addr>。'),
  'is_ipv4':('检查端点是否使用 IPv4。','返回 bool。'),
@@ -768,7 +788,7 @@ def documentation(spec, name, parameters, result_type, member):
         entry=('从当前文件游标计算相对定位。','返回 seek_from，允许负位移。')
     if short == 'file_metadata' and name in ('modified','accessed'):
         entry=('取得元数据快照中的'+('修改' if name == 'modified' else '访问')+'时间。','返回 system_clock::time_point；不执行新的系统查询。')
-    if short == 'socket_addr' and name == 'capacity':
+    if short == 'endpoint' and name == 'capacity':
         entry=('取得地址存储可容纳的最大原生长度。','返回 socklen_t。')
     if short == 'ipv6_addr' and name == 'ipv6_addr':
         params['f']='IPv6 地址的第六个 16 位分段。'
@@ -844,17 +864,97 @@ def documentation(spec, name, parameters, result_type, member):
         elif name == 'flush':
             entry=('刷新对应 C 标准流的缓冲。','等待后返回 expected<void>；不表示磁盘持久化。')
     local_params = {}
+    if public.startswith('faio::log'):
+        local_params.update(options='替换日志器的完整配置，包含终端、文件、行格式和级别。',
+                            value='日志严重程度；off 禁用对应输出或自动刷新。',
+                            severity='本条日志的严重程度；off 不记录。',
+                            message='原样记录的文本，不解析其中的花括号；调用返回后无需保留。',
+                            pattern='应用到所有输出的行格式，如 [%l] %v；调用时复制。',
+                            format='使用标准格式语法、按参数类型在编译期检查的格式串。',
+                            args='用于 std::format 的参数；自定义类型通过 std::formatter 适配。')
+        logging_methods = {
+            'configure': ('完整替换日志器配置。', '同步完成，无返回值。', '先刷新旧输出；新配置创建失败时保留原日志器，已发生的文件创建、截断或轮转不回滚。'),
+            'set_level': ('设置日志器的最低日志级别。', '无返回值。', '各输出还会应用自己的 min_level；off 禁用记录。'),
+            'get_level': ('读取日志器的最低日志级别。', '返回 level。'),
+            'should_log': ('查询本条级别是否通过日志器过滤。', '返回 bool；off 始终返回 false。', '此查询不包含各终端或文件输出自己的 min_level。'),
+            'set_pattern': ('设置所有输出的行格式。', '无返回值。', '%v 为消息，%l 为级别，%n 为日志器名称，%t 为线程编号；%^ 与 %$ 标记终端着色范围。'),
+            'flush_on': ('设置所有输出的自动刷新级别。', '无返回值。', '达到此级别时刷新；off 关闭自动刷新。'),
+            'get_flush_level': ('读取自动刷新级别。', '返回 level。'),
+            'flush': ('同步刷新所有输出。', '无返回值。', '文件刷新不保证磁盘持久化。'),
+            'name': ('读取日志器名称。', '返回拥有型 std::string。'),
+        }
+        if name in logging_methods:
+            entry = logging_methods[name]
+        elif name in ('log','trace','debug','info','warn','error','critical'):
+            formatted = any(parameter == 'format' for _, parameter, _ in parameters)
+            entry = ('按指定级别同步记录日志。' if name == 'log' else '同步记录 ' + name + ' 级别日志。',
+                     '无返回值；被级别过滤的消息不输出。',
+                     '使用 std::format 格式化；被日志器级别过滤时不执行格式化。' if formatted else '文本原样记录，不解析花括号。')
+        elif name == 'logger_type':
+            entry = ('构造独立的同步日志器。', '构造函数不返回值。', '默认配置输出到 stderr；对象不可复制或移动。')
+        if public == 'faio::log' and name != 'logger':
+            entry = (*entry[:2], (entry[2] + ' ' if len(entry) > 2 else '') + '操作 logger() 返回的默认日志器。')
     scoped = COMPOSITION_DOCS.get('runtime_instance' if short in ('current_thread_runtime','multi_thread_runtime') else short, {}).get(name)
     if scoped:
         entry = scoped[:2]
         if len(scoped) > 2:
             local_params = scoped[2]
+    if public.startswith('faio::net::unix::'):
+        if short == 'endpoint':
+            entry = {
+                'pathname': ('从文件系统路径构造 Unix 端点。', '返回 expected<endpoint>；空路径、超长路径和内嵌 NUL 返回 EINVAL。'),
+                'parse': ('从文件系统路径构造 Unix 端点。', '返回 expected<endpoint>，等同 pathname(path)。'),
+                'abstract': ('从名字字节构造 Linux abstract 端点。', '返回 expected<endpoint>；其他 Unix 平台返回 ENOTSUP，名字可含 NUL。'),
+                'family': ('取得 Unix 域地址族。', '返回 AF_UNIX。'),
+                'is_unnamed': ('检查端点是否未命名。', '返回 bool。'),
+                'is_abstract': ('检查端点是否属于 abstract 命名空间。', '返回 bool。'),
+                'path': ('借用端点保存的文件系统路径。', '返回 string_view；未命名和 abstract 端点返回空视图。'),
+                'abstract_name': ('借用端点保存的 abstract 名字字节。', '返回 string_view；其他端点返回空视图。'),
+                'to_string': ('把 Unix 端点格式化为文本。', '返回拥有型 string；未命名端点为 (unnamed)，abstract 名字前加 @。'),
+            }.get(name, entry)
+            local_params.update(path='要复制的文件系统路径；必须非空、无内嵌 NUL，且能放入原生 Unix 地址。',
+                                name='要复制的 abstract 名字字节；只在 Linux 支持，可含 NUL。')
+        elif name == 'bind':
+            returns = '同步返回 expected<void>。' if short == 'unix_socket' else '同步返回 expected<' + short + '>。'
+            entry = ('绑定本地 Unix 域端点。', returns, '路径字符串表示 pathname；不删除已有路径，关闭后也不自动删除。')
+        elif name == 'connect':
+            returns = ('等待后返回 expected<void>。' if short == 'unix_datagram'
+                       else '等待后返回 expected<unix_stream>。')
+            entry = ('连接 Unix 域端点。', returns, '路径文本在调用时复制；abstract 目标使用显式 endpoint。')
+        elif name == 'pair':
+            entry = ('创建一对已互联的 Unix 域 socket。', '同步返回 expected<pair<' + short + ', ' + short + '>>。')
+        elif name == 'peer_credentials':
+            entry = ('查询已连接对端的内核身份。', '返回 expected<faio::net::unix::peer_credentials>；可用字段受平台限制。')
+        elif name in ('stream','datagram'):
+            entry = ('创建未连接的 Unix 域' + ('流' if name == 'stream' else '数据报') + ' socket。', '同步返回 expected<unix_socket>。')
+        elif name == 'into_datagram':
+            entry = ('消费配置 socket 并转换为数据报接口。', '返回 expected<unix_datagram>；当前 socket 必须为数据报类型。')
+        local_params['path'] = '文件系统路径文本，在调用时复制；空路径、超长路径或内嵌 NUL 返回 EINVAL。'
     if entry is None:
         MISSING.add(public+'::'+name)
         entry=('UNRESOLVED '+name,'UNRESOLVED return')
     # Describe the current overload rather than alternatives on other types.
     if name == 'connect' and short in ('tcp_stream','tcp_socket','udp_socket'):
-        entry=(entry[0], '等待后返回 expected<void>，socket 保留当前包装。' if short == 'udp_socket' else '等待后返回 expected<TcpStream>，成功值拥有连接。', *entry[2:])
+        returns = ('等待后返回 expected<void>，socket 保留当前包装。' if short == 'udp_socket'
+                   else '等待后返回 expected<tcp_stream>，成功值拥有连接。')
+        text_input = any('Text' in kind or 'string_view' in kind for kind, _, _ in parameters)
+        if text_input:
+            note = ('调用时保存文本；数字端点不执行 DNS，主机名经 resolver 解析后依次尝试。' if short != 'tcp_socket'
+                    else '调用时接管 socket 并保存文本；主机名解析后只尝试首个地址族匹配的端点，无匹配返回 EAFNOSUPPORT。')
+            entry = (entry[0], returns, note)
+        else:
+            entry = (entry[0], returns, *entry[2:])
+    if name == 'bind' and short in ('tcp_listener','tcp_socket','udp_socket'):
+        if 'task<' in result_type:
+            entry = (entry[0], '等待后返回 expected<' + short + '>。', 'host_port 经 resolver 解析后逐地址尝试绑定。')
+        else:
+            returns = '同步返回 expected<void>。' if short == 'tcp_socket' else '同步返回 expected<' + short + '>。'
+            text_input = any('Text' in kind or 'string_view' in kind for kind, _, _ in parameters)
+            entry = (entry[0], returns, '字符串只接受数字 IPv4:port 或 [IPv6]:port，不执行 DNS；格式错误返回 EINVAL。') if text_input else (entry[0], returns)
+    if short == 'endpoint' and name == 'from_string':
+        entry = ('从数字端点文本构造地址。', '返回 expected<endpoint>。', '字符串字面量在编译期检查格式，动态文本在运行时检查；不执行 DNS。')
+        local_params.update(text='经过编译期格式检查的 IPv4:port 或 [IPv6]:port 字面量。',
+                            input='需要在运行时解析的数字端点文本。')
     if name in ('read','write') and spec['group'] in ('network','filesystem','io') and short not in ('open_options',):
         owned = any('io_buffer' in p[0] for p in parameters)
         entry=(entry[0], '等待后返回 expected<io_transfer>；buffer 归还拥有的缓冲，bytes 为本次传输量。' if owned else '等待后返回 expected<size_t>，表示本次实际传输字节数。', *entry[2:])
@@ -880,8 +980,9 @@ def documentation(spec, name, parameters, result_type, member):
             description={'count_down':'本次减少的剩余计数，不得超过尚未完成的数量。','release':'本次归还的信号量许可数量。','consume':'确认消费的字节数，不得超过已填充内容。','advance':'本次新增的已初始化字节数，不得超过未填充范围。'}.get(name,'本次操作的字节数，不得超过提供缓冲的有效容量。')
         elif parameter == 'offset' and short == 'seek_from':
             description='相对所选起点的字节位移；current/end 支持负值，start 要求非负且不超 int64_t。'
-        elif parameter == 'endpoint' and 'string_view' in kind:
-            description='数字 IP 与端口的文本，如 127.0.0.1:8080 或 [::1]:8080。'
+        elif spec['group'] == 'network' and ('Text' in kind or 'string_view' in kind) and parameter in ('text','endpoint','address'):
+            description = ('包含数字端口的目标文本，如 127.0.0.1:8080、[::1]:8080 或 example.com:443；调用时保存副本。'
+                           if name == 'connect' else '数字 IP 与端口的文本，如 127.0.0.1:8080 或 [::1]:8080。')
         elif parameter == 'value' and spec['group'] == 'match':
             description='用于相等比较的模式值，由分支按值保存。'
         elif parameter == 'value':
@@ -899,4 +1000,6 @@ def documentation(spec, name, parameters, result_type, member):
     errors = ('模式构造、谓词或处理函数抛出的异常直接传播。' if spec['group'] == 'match'
               else '返回 expected 的重载以 error() 报告失败；先检查成功状态再读取值。任务中的异常沿等待链传播。'
               if 'expected' in result_type or result_type in ('auto','decltype(auto)') else '')
+    if public.startswith('faio::log'):
+        errors = '日志配置或输出失败抛出 logging_error；标准库格式化和分配异常直接传播。'
     return {'brief':brief,'returns':returns,'params':param_docs,'note':note,'errors':errors}

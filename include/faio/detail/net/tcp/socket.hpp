@@ -12,8 +12,8 @@
 namespace faio::net::detail {
 /**  @brief 可先配置选项、绑定本地地址再 connect/listen 的独占 TCP socket。 */
 class tcp_socket : public impl_socket_options<tcp_socket>,
-                   public impl_local_addr<tcp_socket, socket_addr>,
-                   public impl_peer_addr<tcp_socket, socket_addr> {
+                   public impl_local_addr<tcp_socket, endpoint>,
+                   public impl_peer_addr<tcp_socket, endpoint> {
  public:
   /** @brief 接管源对象的状态和资源租约。 */
   explicit tcp_socket(socket&& socket) : socket_{std::move(socket)} {}
@@ -63,8 +63,18 @@ class tcp_socket : public impl_socket_options<tcp_socket>,
   [[nodiscard]] auto resource() const noexcept { return socket_.resource(); }
 
   /** @brief 将 socket 绑定到给定本地地址。 */
-  [[nodiscard]] auto bind(const socket_addr& address) -> expected<void> {
+  [[nodiscard]] auto bind(const endpoint& address) -> expected<void> {
     return socket_.bind(address);
+  }
+
+  /** @brief 同步绑定数字端点文本，解析失败时保留 socket 配置。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  [[nodiscard]] auto bind(Text&& text) -> expected<void> {
+    const auto address = endpoint::parse(endpoint_text_view(std::forward<Text>(text)));
+    if (!address)
+      return std::unexpected{address.error()};
+    return bind(*address);
   }
 
   /**  @brief listen 消费 socket 状态；失败仍保持原 socket 可配置。 */
@@ -80,8 +90,16 @@ class tcp_socket : public impl_socket_options<tcp_socket>,
    * @details 父对象销毁不影响在途连接；io_uring 对已有 fd 提交 CONNECT，
    *          不重新创建 socket。静态 TcpStream::connect 另负责异步创建句柄。
    */
-  auto connect(socket_addr address) && -> task<expected<tcp_stream>> {
+  auto connect(endpoint address) && -> task<expected<tcp_stream>> {
     return connect_owned(std::move(socket_), std::move(address));
+  }
+
+  /** @brief 复制文本并消费配置 socket，连接首个地址族匹配的数字或域名端点。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  auto connect(Text&& text) && -> task<expected<tcp_stream>> {
+    auto owned_text = std::string{endpoint_text_view(std::forward<Text>(text))};
+    return connect_text(std::move(socket_), std::move(owned_text));
   }
 
   /** @brief 异步关闭共享套接字，等待在途操作安全结束。 */
@@ -103,7 +121,7 @@ class tcp_socket : public impl_socket_options<tcp_socket>,
       return std::unexpected{socket_error()};
     if (type != SOCK_STREAM)
       return std::unexpected{make_error(::faio::error::INVALID_SOCKET_TYPE)};
-    if (auto valid = socket::validate_family<socket_addr>(native.get()); !valid)
+    if (auto valid = socket::validate_family<endpoint>(native.get()); !valid)
       return std::unexpected{valid.error()};
     if (auto result = socket::prepare(native.get()); !result)
       return std::unexpected{result.error()};
@@ -115,8 +133,21 @@ class tcp_socket : public impl_socket_options<tcp_socket>,
   }
 
  private:
+  static auto connect_text(socket socket, std::string text) -> task<expected<tcp_stream>> {
+    const auto family = socket_address_family(socket.fd());
+    if (!family)
+      co_return std::unexpected{family.error()};
+    auto addresses = co_await lookup_endpoint(socket.context(), std::move(text));
+    if (!addresses)
+      co_return std::unexpected{addresses.error()};
+    for (const auto& address : *addresses)
+      if (address.family() == *family)
+        co_return co_await connect_owned(std::move(socket), address);
+    co_return std::unexpected{make_error(EAFNOSUPPORT)};
+  }
+
   /** @brief 持有 socket 直至连接完成，再交付连接流或错误。 */
-  static auto connect_owned(socket socket, socket_addr address) -> task<expected<tcp_stream>> {
+  static auto connect_owned(socket socket, endpoint address) -> task<expected<tcp_stream>> {
     auto result = co_await io::connect(socket.resource(), address.sockaddr(), address.length());
     if (!result)
       co_return std::unexpected{result.error()};

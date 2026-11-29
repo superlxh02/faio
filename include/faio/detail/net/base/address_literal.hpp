@@ -6,10 +6,25 @@
 #define FAIO_DETAIL_NET_BASE_ADDRESS_LITERAL_HPP
 #include <cstddef>
 #include <cstdint>
+#include <concepts>
 #include <limits>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace faio::net::detail {
+/** @brief 保留字符数组的文本长度，避免内嵌 NUL 被隐式 C 字符串转换截断。 */
+template <class Text>
+  requires std::convertible_to<Text, std::string_view>
+[[nodiscard]] constexpr auto endpoint_text_view(Text&& text) -> std::string_view {
+  if constexpr (std::is_array_v<std::remove_reference_t<Text>>) {
+    constexpr auto size = std::extent_v<std::remove_reference_t<Text>>;
+    if constexpr (size > 0)
+      return {text, size - (text[size - 1] == '\0' ? 1 : 0)};
+  }
+  return std::string_view{std::forward<Text>(text)};
+}
+
 /** @brief 检查非空十进制文本是否处于指定范围。 */
 [[nodiscard]] constexpr auto valid_address_decimal(std::string_view text,
                                                    std::uint32_t limit) noexcept -> bool {
@@ -103,7 +118,7 @@ namespace faio::net::detail {
 }
 
 /** @brief 检查带端口的数字端点，IPv6 使用方括号。 */
-[[nodiscard]] constexpr auto valid_socket_addr_literal(std::string_view endpoint) noexcept -> bool {
+[[nodiscard]] constexpr auto valid_endpoint_literal(std::string_view endpoint) noexcept -> bool {
   if (endpoint.find('\0') != std::string_view::npos)
     return false;
   std::string_view host;
@@ -131,13 +146,13 @@ namespace faio::net::detail {
 }
 
 /** @brief 在转换字符串字面量时校验端点格式，保留原始文本供运行时构造地址。 */
-class socket_addr_literal {
+class endpoint_literal {
  public:
   /** @brief 非法字面量使调用处产生编译错误。 */
   template <std::size_t Size>
-  consteval socket_addr_literal(const char (&text)[Size]) : value_{text, Size - 1} {
-    if (text[Size - 1] != '\0' || !valid_socket_addr_literal(value_))
-      throw "socket_addr::from_string expects IPv4:port or [IPv6]:port with port in 0..65535";
+  consteval endpoint_literal(const char (&text)[Size]) : value_{text, Size - 1} {
+    if (text[Size - 1] != '\0' || !valid_endpoint_literal(value_))
+      throw "endpoint::from_string expects IPv4:port or [IPv6]:port with port in 0..65535";
   }
 
   /** @brief 返回经过格式校验的端点文本。 */

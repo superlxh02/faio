@@ -1,6 +1,6 @@
 # faio 示例
 
-这里的每个程序都对应一个能跑起来的场景，只调用 faio 的公开接口。异步任务统一交给 `faio::block_on` 驱动，调度和 I/O 由库负责。除实验示例外，程序演示完就退出，输出可以直接看，也可以交给 CTest。
+这里的每个程序都对应一个能跑起来的场景，只调用 faio 的公开接口。异步任务统一交给 `faio::block_on` 驱动，调度和 I/O 由库负责。回显服务器持续运行，客户端完成十次收发后退出；其他非实验示例演示完就退出。
 
 还没编译过 faio 的话，先按[快速开始](../docs/getting-started.md)选一个预设，再回到这里挑例子。
 
@@ -40,13 +40,16 @@
 | [io/stream.cpp](io/stream.cpp) | `io_stream` | 内存流、完整读写、缓冲及 EOF |
 | [fs/file_and_directory.cpp](fs/file_and_directory.cpp) | `file_and_directory` | 写入、读回、枚举和清理临时目录 |
 
-网络和系统集成示例都只访问本机。TCP、UDP 和 TLS 使用回环地址，端口由系统分配，不会占用固定端口。
+网络和系统集成示例默认只访问本机。网络示例按 TCP、UDP 和 Unix 域流套接字分成三个目录，各自提供独立的服务器与客户端。TCP 和 UDP 使用固定的默认回环端口，TLS 示例由系统分配端口。
 
 | 源码 | CMake 目标 | 展示内容 |
 |---|---|---|
-| [net/tcp_echo.cpp](net/tcp_echo.cpp) | `tcp_echo` | 持续监听的 TCP 回显服务（127.0.0.1:8080） |
-| [net/udp_echo.cpp](net/udp_echo.cpp) | `udp_echo` | 持续监听的 UDP 回显服务（127.0.0.1:8081） |
-| [net/unix_echo.cpp](net/unix_echo.cpp) | `unix_echo` | Unix 域流套接字的本机回显，演示结束后清理路径；仅非 Windows 平台构建 |
+| [net/tcp/tcp_echo_server.cpp](net/tcp/tcp_echo_server.cpp) | `tcp_echo_server` | 持续监听 `127.0.0.1:8080`，按字节回显各连接的输入 |
+| [net/tcp/tcp_client.cpp](net/tcp/tcp_client.cpp) | `tcp_client` | 依次收发 `hello tcp : 1` 到 `hello tcp : 10`，核对回显后退出 |
+| [net/udp/udp_echo_server.cpp](net/udp/udp_echo_server.cpp) | `udp_echo_server` | 持续监听 `127.0.0.1:8081`，向发送方回显每个数据报 |
+| [net/udp/udp_client.cpp](net/udp/udp_client.cpp) | `udp_client` | 依次收发 `hello udp:1` 到 `hello udp:10`，核对回显后退出 |
+| [net/unixsocket/unix_echo_server.cpp](net/unixsocket/unix_echo_server.cpp) | `unix_echo_server` | 持续监听 `/tmp/faio-unix-echo.sock`；仅非 Windows 平台构建 |
+| [net/unixsocket/unix_client.cpp](net/unixsocket/unix_client.cpp) | `unix_client` | 依次收发 `hello unix:1` 到 `hello unix:10`，核对回显后退出；仅非 Windows 平台构建 |
 | [tls/echo.cpp](tls/echo.cpp) | `tls_echo` | 本机加密回显、显式 CA 和主机名验证 |
 | [process/command.cpp](process/command.cpp) | `process_command` | 捕获标准输出及错误、超时后终止并回收 |
 
@@ -68,19 +71,26 @@ cmake --preset mac-main-release
 cmake --build --preset mac-main-release --target faio_examples
 ./target/cmake-build-mac-main-release/examples/quickstart
 ./target/cmake-build-mac-main-release/examples/structured_concurrency
-./target/cmake-build-mac-main-release/examples/tcp_echo
 ctest --preset mac-main-release -L example --output-on-failure
 ```
 
-`faio_examples` 聚合头文件版的非实验示例。也可以把表中的目标名直接交给 `cmake --build --preset <preset> --target <target>` 单独构建。开启 `FAIO_BUILD_TESTS` 后，每个程序注册成名为 `example_<target>` 的测试，带 `example` 标签；上面的 `ctest` 命令按标签把它们一起跑一遍。
+`faio_examples` 聚合头文件版的非实验示例。也可以把表中的目标名直接交给 `cmake --build --preset <preset> --target <target>` 单独构建。开启 `FAIO_BUILD_TESTS` 后，自动退出的普通示例按程序注册测试，网络示例按服务器与客户端配对测试，均带 `example` 标签。上面的 `ctest` 命令会自动启动和结束配对测试中的服务器。
 
-`unix_echo` 通过临时路径连接本机服务端与客户端，检查回显结果后自动退出并清理路径。CMake、Bazel 和 xmake 都仅在非 Windows 平台构建此示例。单独构建和运行：
+手工运行时，先在一个终端启动服务器：
 
 ```sh
-cmake --build --preset mac-main-release --target unix_echo
-./target/cmake-build-mac-main-release/examples/unix_echo
-ctest --preset mac-main-release -R '^example_unix_echo$' --output-on-failure
+./target/cmake-build-mac-main-release/examples/tcp_echo_server
 ```
+
+另开终端运行对应客户端，客户端成功收发十次后返回退出码 0：
+
+```sh
+./target/cmake-build-mac-main-release/examples/tcp_client
+```
+
+UDP 和 Unix 域示例分别使用 `udp_echo_server`/`udp_client`、`unix_echo_server`/`unix_client`，运行顺序相同。每个程序都可用第一个参数指定地址或路径，服务器与客户端必须一致。例如 `tcp_echo_server 127.0.0.1:9000` 对应 `tcp_client 127.0.0.1:9000`。
+
+服务器持续回显，客户端退出后仍保持监听，按 Ctrl+C 结束。Unix 域示例只在非 Windows 平台构建；默认路径为 `/tmp/faio-unix-echo.sock`，服务器不会覆盖已存在的 socket 路径。确认旧服务器已退出后，可用 `rm /tmp/faio-unix-echo.sock` 清理残留路径，再启动新服务器。
 
 TLS 和进程组件默认关闭。启用 `FAIO_ENABLE_TLS=ON` 后，`tls_echo` 需要依次传入服务端证书、私钥和客户端信任的 CA：
 
@@ -101,8 +111,9 @@ Bazel 版本锁在 9.2.0。头文件示例：
 ```sh
 bazel run --config=faio_headers //examples:quickstart
 bazel run --config=faio_headers //examples:structured_concurrency
-bazel run --config=faio_headers //examples:tcp_echo
-bazel run --config=faio_headers //examples:udp_echo
+bazel run --config=faio_headers //examples:tcp_echo_server
+# 另开终端：
+bazel run --config=faio_headers //examples:tcp_client
 ```
 
 模块版组件示例：
@@ -118,7 +129,7 @@ bazel test --config=faio_modules --config=faio_tls --config=faio_process \
 bazel run --config=faio_modules //examples:quickstart_module
 ```
 
-`examples` 包里的程序大多是 `cc_test`，所以 `bazel run` 和 `bazel test` 都能用；约定是失败时返回非零状态。TLS 和进程的头文件版目标也要带上对应配置：`--config=faio_tls`、`--config=faio_process`。`CC` 需要指向支持 C++23 的编译器，macOS 上可用的版本见[快速开始](../docs/getting-started.md)。
+`examples` 包里的程序大多是 `cc_test`，所以 `bazel run` 和 `bazel test` 都能用；约定是失败时返回非零状态。六个网络程序是独立的 `cc_binary`，用两个终端分别启动服务器和客户端。TLS 和进程的头文件版目标也要带上对应配置：`--config=faio_tls`、`--config=faio_process`。`CC` 需要指向支持 C++23 的编译器，macOS 上可用的版本见[快速开始](../docs/getting-started.md)。
 
 ### xmake
 
@@ -131,6 +142,8 @@ xmake build quickstart_header
 xmake run quickstart_header
 xmake run coroutine_task
 ```
+
+网络示例也使用相同目标名：一个终端执行 `xmake run tcp_echo_server`，另一个执行 `xmake run tcp_client`。UDP 和 Unix 域示例替换为表中的对应目标。
 
 打开模块后，`tls_echo_module` 等 `*_module` 系列目标才存在：
 

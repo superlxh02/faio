@@ -144,7 +144,7 @@ target_link_libraries(my_app PRIVATE faio::faio)
 ## 文档
 
 - [快速开始](docs/getting-started.md)：依赖、平台工具链、构建、模块入口与集成。
-- [认识 faio](docs/learn-faio.md)：以 quickstart 和 tcp_echo 两个示例介绍入门，另有专题与术语表。
+- [认识 faio](docs/learn-faio.md)：以 quickstart 和 tcp_echo_server 两个示例介绍入门，另有专题与术语表。
 - [API 介绍](docs/api/index.md)：公共头文件、调用方法与生命周期。
 - [API 查询](docs/api-reference.md)：按类型、函数和重载检索。
 - [文档工具](.github/site/README.md)：本地构建及站点维护。

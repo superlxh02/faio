@@ -74,31 +74,31 @@ struct quote_trace {
   auto unavailable = quote_demo::quote(false);
   if (quote_trace::started.load() != 0 || quote_trace::succeeded.load() != 0
       || quote_trace::failed.load() != 0) {
-    faio::log::logger()->error("创建任务时不应调用生命周期钩子");
+    faio::log::logger().error("创建任务时不应调用生命周期钩子");
     co_return EXIT_FAILURE;
   }
-  faio::log::logger()->info("已创建两项报价，尚未调用钩子");
+  faio::log::logger().info("已创建两项报价，尚未调用钩子");
 
   const int price = co_await std::move(available);
   if (price != 42 || quote_trace::started.load() != 1 || quote_trace::succeeded.load() != 1
       || quote_trace::failed.load() != 0) {
-    faio::log::logger()->error("成功任务的结果或钩子计数不符");
+    faio::log::logger().error("成功任务的结果或钩子计数不符");
     co_return EXIT_FAILURE;
   }
-  faio::log::logger()->info("成功钩子已记录，取得报价 {}", price);
+  faio::log::logger().info("成功钩子已记录，取得报价 {}", price);
 
   try {
     (void)co_await std::move(unavailable);
   } catch (const quote_demo::quote_unavailable& failure) {
     if (quote_trace::started.load() != 2 || quote_trace::succeeded.load() != 1
         || quote_trace::failed.load() != 1) {
-      faio::log::logger()->error("失败任务的钩子计数不符");
+      faio::log::logger().error("失败任务的钩子计数不符");
       co_return EXIT_FAILURE;
     }
-    faio::log::logger()->info("失败钩子已记录，等待方收到原异常：{}", failure.what());
+    faio::log::logger().info("失败钩子已记录，等待方收到原异常：{}", failure.what());
     co_return EXIT_SUCCESS;
   }
 
-  faio::log::logger()->error("第二项报价应向等待方交付异常");
+  faio::log::logger().error("第二项报价应向等待方交付异常");
   co_return EXIT_FAILURE;
 }

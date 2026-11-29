@@ -10,7 +10,7 @@ faio 的 I/O 失败通常通过 `expected<T>` 返回，协程体抛出的异常�
 const auto count = co_await stream.read(buffer);
 if (!count) {
   const auto& error = count.error();
-  faio::log::logger()->error("read: {} (code {})",
+  faio::log::logger().error("read: {} (code {})",
                              error.message(), error.value());
   co_return;
 }
@@ -45,10 +45,10 @@ const auto result = co_await stream.read(buffer);
 faio::match(
     result,
     faio::ok([](std::size_t count) {
-      faio::log::logger()->info("read {} bytes", count);
+      faio::log::logger().info("read {} bytes", count);
     }),
     faio::err([](const faio::error& error) {
-      faio::log::logger()->error("read: {} (code {})",
+      faio::log::logger().error("read: {} (code {})",
                                  error.message(), error.value());
     }));
 ```
@@ -61,9 +61,9 @@ faio::match(
 const auto flushed = co_await stream.flush();
 faio::match(
     flushed,
-    faio::ok([] { faio::log::logger()->info("flushed"); }),
+    faio::ok([] { faio::log::logger().info("flushed"); }),
     faio::err([](const faio::error& error) {
-      faio::log::logger()->error("flush: {}", error.message());
+      faio::log::logger().error("flush: {}", error.message());
     }));
 ```
 
@@ -184,6 +184,6 @@ faio::task<faio::expected<int>> fetch(faio::error error) {
 
 ## 示例与接口
 
-[`tcp_echo.cpp`](../../examples/net/tcp_echo.cpp) 使用条件判断处理网络错误，[`match.cpp`](../../examples/common/match.cpp) 演示结果与可选值的模式匹配。错误类型和取消接口见[错误 API](../api/errors.md)，完整匹配规则见[模式匹配 API](../api/match.md)。
+[`tcp_echo_server.cpp`](../../examples/net/tcp/tcp_echo_server.cpp) 使用条件判断处理网络错误，[`match.cpp`](../../examples/common/match.cpp) 演示结果与可选值的模式匹配。错误类型和取消接口见[错误 API](../api/errors.md)，完整匹配规则见[模式匹配 API](../api/match.md)。
 
 [上一章：优雅停机](shutdown.md) · [专题首页](index.md)

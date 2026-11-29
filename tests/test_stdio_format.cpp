@@ -283,7 +283,7 @@ TEST(StdioFormat, SinglePassRangesAreNotConsumed) {
 }
 
 TEST(StdioFormat, FaioValuesAndResourcesAreSafeToInspect) {
-  const auto address = faio::net::socket_addr::parse("127.0.0.1:8080").value();
+  const auto address = faio::net::endpoint::parse("127.0.0.1:8080").value();
   EXPECT_EQ(faio::stdio::format("{}", address), "127.0.0.1:8080");
   EXPECT_NE(faio::stdio::format("{}", faio::error{EINVAL}).find("error"), std::string::npos);
   faio::io::io_buffer buffer{16};

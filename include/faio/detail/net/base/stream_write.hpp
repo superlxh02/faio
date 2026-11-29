@@ -253,7 +253,7 @@ struct impl_stream_write {
   auto write_zc(std::span<const char> buffer) const noexcept {
     constexpr bool ip_stream = [] {
       if constexpr (requires { typename T::address_type; })
-        return std::same_as<typename T::address_type, socket_addr>;
+        return std::same_as<typename T::address_type, endpoint>;
       else
         return false;
     }();

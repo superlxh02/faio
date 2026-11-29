@@ -11,11 +11,13 @@
 #include "faio/detail/net/base/halves.hpp"
 #include "faio/detail/net/base/datagram.hpp"
 #include "faio/detail/net/unix_domain/address.hpp"
+#include "faio/detail/net/base/address_literal.hpp"
 #include <tuple>
 
 namespace faio::net::unix::detail {
 using socket = ::faio::net::detail::socket;
 using owned_native_socket = ::faio::net::detail::owned_native_socket;
+using ::faio::net::detail::endpoint_text_view;
 
 /**  @brief 对端身份，macOS 的 pid 不由 getpeereid 提供，因此为 nullopt。 */
 struct peer_credentials {
@@ -25,24 +27,42 @@ struct peer_credentials {
 };
 
 /** @brief Unix 域字节流，提供异步读写及读写半部拆分。 */
-class unix_stream : public ::faio::net::detail::base_stream<unix_stream, unix_addr>,
+class unix_stream : public ::faio::net::detail::base_stream<unix_stream, endpoint>,
                     public ::faio::net::detail::impl_socket_options<unix_stream> {
  public:
+  using base_stream::connect;
+
   using read_half = ::faio::net::detail::basic_read_half<
       unix_stream,
-      unix_addr,
+      endpoint,
       false>; /**< 借用式读半部类型，底层流须在整个借用期内存活。 */
   using write_half = ::faio::net::detail::basic_write_half<
       unix_stream,
-      unix_addr,
+      endpoint,
       false>; /**< 借用式写半部类型，底层流须在整个借用期内存活。 */
   using owned_read_half = ::faio::net::detail::
-      basic_read_half<unix_stream, unix_addr, true>; /**< 持有资源租约的拥有式读半部类型。 */
+      basic_read_half<unix_stream, endpoint, true>; /**< 持有资源租约的拥有式读半部类型。 */
   using owned_write_half = ::faio::net::detail::
-      basic_write_half<unix_stream, unix_addr, true>; /**< 持有资源租约的拥有式写半部类型。 */
+      basic_write_half<unix_stream, endpoint, true>; /**< 持有资源租约的拥有式写半部类型。 */
 
   /** @brief 接管源对象的状态和资源租约。 */
   explicit unix_stream(socket&& socket) : base_stream{std::move(socket)} {}
+
+  /** @brief 调用时复制 pathname 地址，连接任务不借用原始路径文本。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  static auto connect(Text&& path, io::io_context context = io::io_context::current())
+      -> task<expected<unix_stream>> {
+    return connect_path(endpoint::pathname(endpoint_text_view(std::forward<Text>(path))),
+                        std::move(context));
+  }
+
+  /** @brief 在显式 I/O 上下文中连接 pathname 路径。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  static auto connect(io::io_context context, Text&& path) -> task<expected<unix_stream>> {
+    return connect(std::forward<Text>(path), std::move(context));
+  }
 
   /** @brief 创建共享同一底层连接的读半部和写半部。 */
   [[nodiscard]] auto split() & -> std::pair<read_half, write_half> {
@@ -95,22 +115,81 @@ class unix_stream : public ::faio::net::detail::base_stream<unix_stream, unix_ad
               ::faio::net::unix::detail::peer_credentials>(fd());
         });
   }
+
+ private:
+  static auto connect_path(expected<endpoint> address, io::io_context context)
+      -> task<expected<unix_stream>> {
+    if (!address)
+      co_return std::unexpected{address.error()};
+    co_return co_await base_stream::connect(*address, std::move(context));
+  }
 };
 
 /**  @brief Unix 监听器。pathname 的删除责任属于调用者，避免意外删除已复用路径。 */
 class unix_listener
-    : public ::faio::net::detail::base_listener<unix_listener, unix_stream, unix_addr> {
+    : public ::faio::net::detail::base_listener<unix_listener, unix_stream, endpoint> {
  public:
+  using base_listener::bind;
+
   /** @brief 接管源对象的状态和资源租约。 */
   explicit unix_listener(socket&& socket) : base_listener{std::move(socket)} {}
+
+  /** @brief 同步解析并绑定 pathname 路径，不删除已有文件。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  [[nodiscard]] static auto bind(Text&& path,
+                                 io::io_context context = io::io_context::current(),
+                                 int backlog = SOMAXCONN) -> expected<unix_listener> {
+    const auto address = endpoint::pathname(endpoint_text_view(std::forward<Text>(path)));
+    if (!address)
+      return std::unexpected{address.error()};
+    return base_listener::bind(*address, std::move(context), backlog);
+  }
+
+  /** @brief 在显式 I/O 上下文中同步绑定 pathname 路径。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  [[nodiscard]] static auto bind(io::io_context context, Text&& path, int backlog = SOMAXCONN)
+      -> expected<unix_listener> {
+    return bind(std::forward<Text>(path), std::move(context), backlog);
+  }
 };
 
 /**  @brief Unix 消息型 socket，支持无名 socketpair，以及消息与辅助数据接口。 */
-class unix_datagram : public ::faio::net::detail::base_datagram<unix_datagram, unix_addr>,
+class unix_datagram : public ::faio::net::detail::base_datagram<unix_datagram, endpoint>,
                       public ::faio::net::detail::impl_socket_options<unix_datagram> {
  public:
+  using base_datagram::bind;
+  using base_datagram::connect;
+
   /** @brief 接管源对象的状态和资源租约。 */
   explicit unix_datagram(socket&& socket) : base_datagram{std::move(socket)} {}
+
+  /** @brief 同步解析并绑定 pathname 路径，不删除已有文件。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  [[nodiscard]] static auto bind(Text&& path, io::io_context context = io::io_context::current())
+      -> expected<unix_datagram> {
+    const auto address = endpoint::pathname(endpoint_text_view(std::forward<Text>(path)));
+    if (!address)
+      return std::unexpected{address.error()};
+    return base_datagram::bind(*address, std::move(context));
+  }
+
+  /** @brief 在显式 I/O 上下文中同步绑定 pathname 路径。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  [[nodiscard]] static auto bind(io::io_context context, Text&& path) -> expected<unix_datagram> {
+    return bind(std::forward<Text>(path), std::move(context));
+  }
+
+  /** @brief 调用时持有 socket 租约和 pathname 地址，设置默认对端。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  auto connect(Text&& path) const -> task<expected<void>> {
+    const auto address = endpoint::pathname(endpoint_text_view(std::forward<Text>(path)));
+    return connect_path(socket{resource()}, address);
+  }
 
   /** @brief 创建未绑定的数据报 socket 并关联指定 IO 上下文。 */
   [[nodiscard]] static auto unbound(io::io_context context = io::io_context::current())
@@ -139,11 +218,18 @@ class unix_datagram : public ::faio::net::detail::base_datagram<unix_datagram, u
     (void)second.release();
     return std::pair{unix_datagram{std::move(*a)}, unix_datagram{std::move(*b)}};
   }
+
+ private:
+  static auto connect_path(socket owner, expected<endpoint> address) -> task<expected<void>> {
+    if (!address)
+      co_return std::unexpected{address.error()};
+    co_return co_await io::connect(owner.resource(), address->sockaddr(), address->length());
+  }
 };
 
 /**  @brief 可先配置，再转换为 Unix stream/listener/datagram 的独占 socket。 */
 class unix_socket : public ::faio::net::detail::impl_socket_options<unix_socket>,
-                    public ::faio::net::detail::impl_local_addr<unix_socket, unix_addr> {
+                    public ::faio::net::detail::impl_local_addr<unix_socket, endpoint> {
  public:
   /** @brief 接管源对象的状态和资源租约。 */
   explicit unix_socket(socket&& socket, bool datagram = false)
@@ -189,8 +275,18 @@ class unix_socket : public ::faio::net::detail::impl_socket_options<unix_socket>
   [[nodiscard]] auto as_native_handle() const noexcept -> int { return fd(); }
 
   /** @brief 将 socket 绑定到给定本地地址。 */
-  [[nodiscard]] auto bind(const unix_addr& address) -> expected<void> {
+  [[nodiscard]] auto bind(const endpoint& address) -> expected<void> {
     return socket_.bind(address);
+  }
+
+  /** @brief 同步解析 pathname 后绑定，解析失败保留当前 socket。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  [[nodiscard]] auto bind(Text&& path) -> expected<void> {
+    const auto address = endpoint::pathname(endpoint_text_view(std::forward<Text>(path)));
+    if (!address)
+      return std::unexpected{address.error()};
+    return bind(*address);
   }
 
   /** @brief 进入监听状态并设置待接纳连接队列上限。 */
@@ -203,8 +299,16 @@ class unix_socket : public ::faio::net::detail::impl_socket_options<unix_socket>
   }
 
   /** @brief 连接到指定对端，返回连接结果。 */
-  auto connect(unix_addr address) && -> task<expected<unix_stream>> {
+  auto connect(endpoint address) && -> task<expected<unix_stream>> {
     return connect_owned(std::move(socket_), std::move(address), datagram_);
+  }
+
+  /** @brief 调用时复制 pathname 并转移已配置 socket，随后异步连接。 */
+  template <class Text>
+    requires std::convertible_to<Text, std::string_view>
+  auto connect(Text&& path) && -> task<expected<unix_stream>> {
+    auto address = endpoint::pathname(endpoint_text_view(std::forward<Text>(path)));
+    return connect_path(std::move(socket_), std::move(address), datagram_);
   }
 
   /** @brief 转移 socket 的所有权并转换为数据报接口。 */
@@ -247,8 +351,15 @@ class unix_socket : public ::faio::net::detail::impl_socket_options<unix_socket>
   }
 
  private:
+  static auto connect_path(socket owner, expected<endpoint> address, bool datagram)
+      -> task<expected<unix_stream>> {
+    if (!address)
+      co_return std::unexpected{address.error()};
+    co_return co_await connect_owned(std::move(owner), *address, datagram);
+  }
+
   /** @brief 持有 socket 直至连接完成，再交付连接流或错误。 */
-  static auto connect_owned(socket socket, unix_addr address, bool datagram)
+  static auto connect_owned(socket socket, endpoint address, bool datagram)
       -> task<expected<unix_stream>> {
     if (datagram)
       co_return std::unexpected{make_error(::faio::error::INVALID_SOCKET_TYPE)};

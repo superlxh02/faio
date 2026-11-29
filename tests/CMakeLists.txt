@@ -14,6 +14,7 @@ add_executable(faio_unit_tests
         test_match.cpp
         test_stdio.cpp
         test_stdio_format.cpp
+        test_log.cpp
         test_net.cpp)
 target_link_libraries(faio_unit_tests PRIVATE faio::faio GTest::gtest_main)
 add_test(NAME faio_unit_tests COMMAND faio_unit_tests)
@@ -24,50 +25,22 @@ add_test(NAME faio_public_header_layout
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_public_header_layout.cmake")
 set_tests_properties(faio_public_header_layout PROPERTIES LABELS unit)
 
-set(_faio_socket_addr_literal_case 0)
-foreach (_case valid invalid_ipv4 invalid_ipv6 invalid_port embedded_nul)
-    add_library(faio_socket_addr_literal_${_case} OBJECT EXCLUDE_FROM_ALL
-            test_socket_addr_literal_compile.cpp)
-    target_link_libraries(faio_socket_addr_literal_${_case} PRIVATE faio::faio)
-    target_compile_definitions(faio_socket_addr_literal_${_case} PRIVATE
-            FAIO_SOCKET_ADDR_LITERAL_CASE=${_faio_socket_addr_literal_case})
-    math(EXPR _faio_socket_addr_literal_case "${_faio_socket_addr_literal_case} + 1")
-endforeach ()
-add_test(NAME faio_socket_addr_literal_compile
-        COMMAND ${CMAKE_COMMAND} "-DFAIO_BINARY_DIR=${CMAKE_BINARY_DIR}"
-        "-DFAIO_CONFIG=$<CONFIG>"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_socket_addr_literal_compile.cmake")
-set_tests_properties(faio_socket_addr_literal_compile PROPERTIES TIMEOUT 180 LABELS unit)
-
-set(_faio_match_stdio_case 0)
-foreach (_case valid expected_not_exhaustive guard_not_exhaustive scalar_not_exhaustive
+set(_faio_compile_cases
+        endpoint_valid endpoint_invalid_ipv4 endpoint_invalid_ipv6 endpoint_invalid_port endpoint_embedded_nul
+        match_stdio_valid expected_not_exhaustive guard_not_exhaustive scalar_not_exhaustive
         variant_not_exhaustive mismatched_returns invalid_format missing_format_argument)
-    add_library(faio_match_stdio_${_case} OBJECT EXCLUDE_FROM_ALL
-            test_match_stdio_compile.cpp)
-    target_link_libraries(faio_match_stdio_${_case} PRIVATE faio::faio)
-    target_compile_definitions(faio_match_stdio_${_case} PRIVATE
-            FAIO_MATCH_STDIO_CASE=${_faio_match_stdio_case})
-    math(EXPR _faio_match_stdio_case "${_faio_match_stdio_case} + 1")
+set(_faio_compile_case 0)
+foreach (_case IN LISTS _faio_compile_cases)
+    add_library(faio_compile_${_case} OBJECT EXCLUDE_FROM_ALL test_compile_contracts.cpp)
+    target_link_libraries(faio_compile_${_case} PRIVATE faio::faio)
+    target_compile_definitions(faio_compile_${_case} PRIVATE FAIO_COMPILE_CASE=${_faio_compile_case})
+    math(EXPR _faio_compile_case "${_faio_compile_case} + 1")
 endforeach ()
-add_test(NAME faio_match_stdio_compile
+add_test(NAME faio_compile_contracts
         COMMAND ${CMAKE_COMMAND} "-DFAIO_BINARY_DIR=${CMAKE_BINARY_DIR}"
-        "-DFAIO_CONFIG=$<CONFIG>"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_match_stdio_compile.cmake")
-set_tests_properties(faio_match_stdio_compile PROPERTIES TIMEOUT 180 LABELS unit)
-
-add_test(NAME coro_contract_awaiter COMMAND faio_unit_tests --gtest_filter=CoroutineContractAwaiter.*)
-set_tests_properties(coro_contract_awaiter PROPERTIES TIMEOUT 60 LABELS unit)
-
-add_test(NAME coro_outcome COMMAND faio_unit_tests --gtest_filter=CoroutineOutcome.*)
-add_test(NAME coro_settle COMMAND faio_unit_tests --gtest_filter=CoroutineSettle.*)
-add_test(NAME coro_cleanup COMMAND faio_unit_tests --gtest_filter=CoroutineCleanup.*)
-add_test(NAME coro_group COMMAND faio_unit_tests --gtest_filter=CoroutineGroup.*)
-add_test(NAME coro_settled COMMAND faio_unit_tests --gtest_filter=CoroutineSettled.*:CoroutineSelectSuccess.*)
-set_tests_properties(coro_outcome coro_settle coro_cleanup coro_group coro_settled PROPERTIES TIMEOUT 60 LABELS unit)
-
-add_test(NAME coro_stop COMMAND faio_unit_tests --gtest_filter=CoroutineStopBoundary.*)
-add_test(NAME coro_deadline COMMAND faio_unit_tests --gtest_filter=CoroutineDeadline.*)
-set_tests_properties(coro_stop coro_deadline PROPERTIES TIMEOUT 60 LABELS unit)
+        "-DFAIO_CONFIG=$<CONFIG>" "-DFAIO_COMPILE_CASES=${_faio_compile_cases}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_compile_contracts.cmake")
+set_tests_properties(faio_compile_contracts PROPERTIES TIMEOUT 180 LABELS unit)
 
 if (FAIO_ENABLE_TLS)
     add_executable(faio_tls_tests test_tls.cpp)

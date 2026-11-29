@@ -228,10 +228,10 @@ for (auto& outcome : outcomes) {
 auto result = co_await faio::select(primary(), fallback());
 if (result.index == 0) {
   const int value = std::get<0>(result.value);
-  faio::log::logger()->info("primary: {}", value);
+  faio::log::logger().info("primary: {}", value);
 } else {
   const int value = std::get<1>(result.value);
-  faio::log::logger()->info("fallback: {}", value);
+  faio::log::logger().info("fallback: {}", value);
 }
 ```
 

@@ -17,7 +17,7 @@
 #include <span>
 
 namespace faio::net::detail {
-/**  @brief 地址按值持有的 sendmsg awaiter，临时 socket_addr 可安全用于 co_await。 */
+/**  @brief 地址按值持有的 sendmsg awaiter，临时 endpoint 可安全用于 co_await。 */
 template <class Addr>
 class send_datagram : public awaiter_options<send_datagram<Addr>> {
  public:

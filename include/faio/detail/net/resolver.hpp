@@ -43,22 +43,22 @@ struct host_port {
 inline auto lookup_host(io::io_context context,
                         std::string host,
                         std::string service,
-                        int socket_type = SOCK_STREAM) -> task<expected<std::vector<socket_addr>>> {
+                        int socket_type = SOCK_STREAM) -> task<expected<std::vector<endpoint>>> {
   if (host.find('\0') != std::string::npos || service.find('\0') != std::string::npos)
     co_return std::unexpected{make_error(EINVAL)};
   unsigned port{};
   const auto [end, error] = std::from_chars(service.data(), service.data() + service.size(), port);
   if (!service.empty() && error == std::errc{} && end == service.data() + service.size()
       && port <= 65535) {
-    if (auto numeric = socket_addr::numeric_parse(host, static_cast<std::uint16_t>(port)))
-      co_return std::vector<socket_addr>{*numeric};
+    if (auto numeric = endpoint::numeric_parse(host, static_cast<std::uint16_t>(port)))
+      co_return std::vector<endpoint>{*numeric};
   }
   auto resolver = context.resolver();
   co_return co_await blocking::call_on(
       context,
       [host = std::move(host),
        service = std::move(service),
-       socket_type]() -> expected<std::vector<socket_addr>> {
+       socket_type]() -> expected<std::vector<endpoint>> {
         if (auto initialized = initialize_resolver(); !initialized)
           return std::unexpected{initialized.error()};
         addrinfo hints{};
@@ -70,11 +70,11 @@ inline auto lookup_host(io::io_context context,
           return std::unexpected{resolver_error(failure)};
         }
         std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)> owner{result, &::freeaddrinfo};
-        std::vector<socket_addr> addresses;
+        std::vector<endpoint> addresses;
         for (const auto* entry = result; entry; entry = entry->ai_next) {
           if (entry->ai_family != AF_INET && entry->ai_family != AF_INET6)
             continue;
-          socket_addr address{entry->ai_addr, entry->ai_addrlen};
+          endpoint address{entry->ai_addr, entry->ai_addrlen};
           if (std::find(addresses.begin(), addresses.end(), address) == addresses.end())
             addresses.push_back(address);
         }
@@ -87,14 +87,29 @@ inline auto lookup_host(io::io_context context,
 
 /** @brief 解析主机名和端口，返回去重的 IPv4/IPv6 端点。 */
 inline auto lookup_host(io::io_context context, std::string host, std::uint16_t port)
-    -> task<expected<std::vector<socket_addr>>> {
+    -> task<expected<std::vector<endpoint>>> {
   co_return co_await lookup_host(std::move(context), std::move(host), std::to_string(port));
 }
 
 /** @brief 解析主机名和端口，返回去重的 IPv4/IPv6 端点。 */
 inline auto lookup_host(std::string host, std::uint16_t port)
-    -> task<expected<std::vector<socket_addr>>> {
+    -> task<expected<std::vector<endpoint>>> {
   co_return co_await lookup_host(io::io_context::current(), std::move(host), std::to_string(port));
+}
+
+/** @brief 持有端点文本，数字地址直接解析，域名交给现有 resolver 服务。 */
+inline auto lookup_endpoint(io::io_context context, std::string text, int socket_type = SOCK_STREAM)
+    -> task<expected<std::vector<endpoint>>> {
+  const auto parts = split_endpoint(text);
+  if (!parts)
+    co_return std::unexpected{parts.error()};
+  if (auto numeric = endpoint::numeric_parse(parts->host, parts->port))
+    co_return std::vector<endpoint>{*numeric};
+  // Bracketed input is already known to be IPv6, so a bad scope is a parse error.
+  if (text.starts_with('['))
+    co_return std::unexpected{make_error(EINVAL)};
+  co_return co_await lookup_host(
+      std::move(context), std::string{parts->host}, std::to_string(parts->port), socket_type);
 }
 }  // namespace faio::net::detail
 

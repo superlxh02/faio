@@ -46,8 +46,79 @@
 
 ## 日志
 
-| 接口 | 行为 |
-| --- | --- |
-| `faio::log::logger()` | 名为 `faio` 的 spdlog logger，默认 `info`、输出到 stderr，`warn` 级别立即刷新 |
-| `set_level()` / 记录接口 | 与 spdlog 默认 logger 独立，不替换应用已设置的 sink |
-| 自定义输出 | 在启动阶段替换 sink 或调整 pattern，避免与正在写日志的线程并发修改 |
+`<faio/log/logger.hpp>` 和 `import faio.log;` 提供同步的终端与文件日志。`faio::log::logger()` 返回 `logger_type&`，对象由 common 的单例工具持有，采用函数内局部静态对象。需要独立配置时，可以直接构造 `logger_type`。接口与默认值见 [logger.hpp](../../include/faio/log/logger.hpp)，行为用例见 [test_log.cpp](../../tests/test_log.cpp)。
+
+以下接口均位于 `faio::log`；除 `logger()` 外，也可通过日志器对象调用。
+
+| 接口 | 返回值 | 用法 |
+| --- | --- | --- |
+| `logger()` | `logger_type&` | 取得默认日志器 |
+| `configure(options)` | `void` | 完整替换终端、文件、级别与格式配置 |
+| `set_level(value)` / `get_level()` | `void` / `level` | 设置或读取日志器的最低记录级别 |
+| `should_log(value)` | `bool` | 查询日志器级别是否允许记录，不检查各输出的过滤级别 |
+| `set_pattern(pattern)` | `void` | 修改所有输出的行格式 |
+| `flush_on(value)` / `get_flush_level()` | `void` / `level` | 设置或读取自动刷新的最低消息级别 |
+| `flush()` | `void` | 刷新全部输出的缓冲区 |
+| `log(level, message)` / `log(level, format, args...)` | `void` | 按指定级别记录原始文本或格式化消息 |
+| `trace`、`debug`、`info`、`warn`、`error`、`critical` | `void` | 使用对应级别，支持相同的文本与格式化重载 |
+
+`logger_type::name()` 返回日志器名称的 `std::string` 副本。日志器不可复制或移动。
+
+```cpp
+#include <faio/log/logger.hpp>
+
+void configure_logging() {
+  faio::log::logger_options options;
+  options.min_level = faio::log::level::debug;
+  options.pattern = "[%H:%M:%S] [%l] [%n] %v";
+  options.console.stream = faio::log::console_stream::standard_output;
+  options.console.min_level = faio::log::level::info;
+  options.files.push_back({.path = "logs/app.log", .max_size = 10 * 1024 * 1024,
+                           .max_files = 3});
+  faio::log::configure(options);
+
+  faio::log::debug("request={:04x}", 42);  // 仅写入文件。
+  faio::log::logger().info("服务端口 {}", 8080);  // 同时写入终端与文件。
+  faio::log::set_level(faio::log::level::warn);
+  faio::log::warn("重试次数 {}", 3);
+  faio::log::flush();
+}
+```
+
+`level` 按严重程度提供 `trace`、`debug`、`info`、`warn`、`error`、`critical`；`off` 关闭记录或自动刷新。消息须同时达到日志器和目标输出的 `min_level` 才会写入。消息级别为 `off` 时始终不写入。
+
+`logger_options` 配置整个日志器：
+
+| 字段 | 默认值 | 用法 |
+| --- | --- | --- |
+| `name` | `"faio"` | 日志器名称，供行格式中的 `%n` 使用 |
+| `min_level` | `level::info` | 所有输出共同使用的最低记录级别 |
+| `pattern` | 下方默认行格式 | 设置每条日志的布局 |
+| `flush_level` | `level::warn` | 此级别及以上消息写入后刷新全部输出；`off` 关闭自动刷新 |
+| `console` | 默认 `console_options` | 配置终端输出 |
+| `files` | 空列表 | 配置零个或多个文件输出，可与终端同时启用 |
+
+默认行格式为 `[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%n] [thread %t] %v`。常用标记包括日期时间 `%Y-%m-%d %H:%M:%S`、毫秒 `%e`、级别 `%l`、名称 `%n`、线程编号 `%t` 和消息 `%v`；`%^` 与 `%$` 标记终端着色范围。日志器在行末追加换行。
+
+`console_options` 配置终端输出：
+
+| 字段 | 默认值 | 用法 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否启用终端输出 |
+| `stream` | `console_stream::standard_error` | 选择标准错误，或用 `standard_output` 选择标准输出 |
+| `color` | `color_mode::automatic` | 自动检测终端颜色；`always` 强制启用，`never` 关闭 |
+| `min_level` | `level::trace` | 终端自身的最低记录级别 |
+
+`file_options` 配置一个文件输出：
+
+| 字段 | 默认值 | 用法 |
+| --- | --- | --- |
+| `path` | 空路径 | 指定文件路径；添加文件输出时必须填写 |
+| `truncate` | `false` | 普通文件默认追加，设为 `true` 时在打开时清空；轮转文件不支持此选项 |
+| `max_size` | `0` | 文件轮转阈值，单位为字节；零表示普通文件 |
+| `max_files` | `3` | 轮转时保留的历史文件数量，不包含当前文件 |
+| `min_level` | `level::trace` | 此文件自身的最低记录级别 |
+
+单参数文本重载接收 `std::string_view`，原样保留花括号，例如 `info("literal {}")`。带参数的重载接收 `std::format_string<Args...>`，在编译期检查格式串，并使用 `std::format` 和调用方的 `std::formatter` 特化。被日志器级别过滤的消息不执行格式化，参数表达式仍按普通 C++ 调用规则求值。
+
+同一个日志器的记录、刷新与配置操作可以并发调用。`configure()` 先刷新旧输出，再创建并替换输出；创建失败时保留原日志器配置。新文件可能已经创建，启用 `truncate` 的普通文件可能已经清空，这些文件系统改动不会回滚。日志配置校验、文件打开或日志输出失败通过 `logging_error` 报告；格式化及内存分配异常直接传播。

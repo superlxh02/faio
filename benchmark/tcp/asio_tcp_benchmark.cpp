@@ -69,7 +69,7 @@ auto listener(tcp::acceptor acceptor) -> awaitable<void> {
       co_spawn(acceptor.get_executor(), handle_session(std::move(socket)), detached);
     }
   } catch (const std::exception& e) {
-    faio::log::logger()->error("asio listener error: {}", e.what());
+    faio::log::logger().error("asio listener error: {}", e.what());
   }
   co_return;
 }
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
   asio::io_context io;
   tcp::endpoint endpoint(asio::ip::make_address(host), port);
   tcp::acceptor acceptor(io, endpoint);
-  faio::log::logger()->info("asio tcp benchmark listening on {}:{}", host, port);
+  faio::log::logger().info("asio tcp benchmark listening on {}:{}", host, port);
   co_spawn(io, listener(std::move(acceptor)), detached);
 
   const std::size_t workers = argc > 3 ? std::max(1ul, std::strtoul(argv[3], nullptr, 10)) : 4;

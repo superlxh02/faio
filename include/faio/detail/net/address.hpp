@@ -6,10 +6,7 @@
 #include "faio/detail/net/base/address_value.hpp"
 
 namespace faio::net {
-using socket_addr = detail::socket_addr;
+using endpoint = detail::endpoint;
 using ipv4_addr = detail::ipv4_addr;
 using ipv6_addr = detail::ipv6_addr;
-using address = detail::socket_addr;
-using v4addr = detail::ipv4_addr;
-using v6addr = detail::ipv6_addr;
 }  // namespace faio::net

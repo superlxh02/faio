@@ -75,7 +75,7 @@ class timer {
   explicit timer(bool bind_thread = true) {
     if (bind_thread)
       ::faio::detail::current_thread_context().io.timer = this;
-    faio::log::logger()->debug("Timer: initialized at thread");
+    faio::log::logger().debug("Timer: initialized at thread");
   }
 
   /** @brief 销毁运行时定时器。 */
@@ -83,7 +83,7 @@ class timer {
     if (auto* context = ::faio::detail::try_current_thread_context();
         context && context->io.timer == this)
       context->io.timer = nullptr;
-    faio::log::logger()->debug("Timer: destroyed, entries remaining={}", _num_entries);
+    faio::log::logger().debug("Timer: destroyed, entries remaining={}", _num_entries);
   }
 
  public:
@@ -195,7 +195,7 @@ class timer {
       _num_entries -= std::min(_num_entries, count);
       try_level_down();
 
-      faio::log::logger()->trace(
+      faio::log::logger().trace(
           "Timer::poll: processed {} tasks, {} remaining", count, _num_entries);
     }
 
@@ -326,7 +326,7 @@ class timer {
 
                 ensure_capacity_visit(interval_ms);
               } else {
-                faio::log::logger()->error("Timer: cannot level_up beyond MAX_LEVEL={}", MAX_LEVEL);
+                faio::log::logger().error("Timer: cannot level_up beyond MAX_LEVEL={}", MAX_LEVEL);
               }
             }
           }(),

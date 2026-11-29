@@ -5,14 +5,13 @@
 #include <faio/faio.hpp>
 
 #include <chrono>
-#include <print>
 
 using namespace std::chrono_literals;
 
 /** @brief 挂起 10 毫秒，然后输出 `Hello, world!`。 */
 faio::task<void> hello() {
   co_await faio::time::sleep(10ms);
-  std::print("Hello, world!\n");
+  faio::log::logger().info("Hello, world!");
 }
 
 /** @brief 组合 hello 任务并等待它完成。 */

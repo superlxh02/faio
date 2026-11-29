@@ -388,6 +388,7 @@ cc_library(
         [
             "include/faio/log/logger.hpp",
             "include/faio/detail/log/logger.hpp",
+            "include/faio/detail/common/util/singleton.hpp",
         ],
         allow_empty = True,
     ),

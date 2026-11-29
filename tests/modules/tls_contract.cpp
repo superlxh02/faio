@@ -26,7 +26,7 @@ faio::task<bool> accept_client(faio::net::tcp_listener& listener, faio::tls::ser
   co_return !stream;
 }
 
-faio::task<bool> check_client(faio::net::socket_addr endpoint, faio::tls::client_config config) {
+faio::task<bool> check_client(faio::net::endpoint endpoint, faio::tls::client_config config) {
   auto socket = co_await faio::net::tcp_stream::connect(endpoint);
   if (!socket)
     co_return false;
@@ -43,7 +43,7 @@ faio::task<bool> check_client(faio::net::socket_addr endpoint, faio::tls::client
 
 faio::task<bool> reject_wrong_hostname(faio::tls::client_config client,
                                        faio::tls::server_config server) {
-  const faio::net::socket_addr loopback{faio::net::ipv4_addr{127, 0, 0, 1}, 0};
+  const faio::net::endpoint loopback{faio::net::ipv4_addr{127, 0, 0, 1}, 0};
   auto listener = faio::net::tcp_listener::bind(loopback);
   if (!listener)
     co_return false;

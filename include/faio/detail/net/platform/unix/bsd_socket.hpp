@@ -14,8 +14,15 @@ inline expected<void> prepare_native_socket(native_socket_type descriptor) noexc
     return prepared;
 #ifdef SO_NOSIGPIPE
   const int enabled = 1;
-  if (socket_setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) < 0)
-    return std::unexpected{socket_error()};
+  if (socket_setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) < 0) {
+    const auto error = socket_error();
+    // A disconnected Unix peer can reject setsockopt after inheriting the flag.
+    int current{};
+    socklen_t length = sizeof(current);
+    if (socket_getsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &current, &length) < 0
+        || current != enabled)
+      return std::unexpected{error};
+  }
 #endif
   return {};
 }

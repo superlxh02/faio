@@ -4,8 +4,8 @@
  */
 #include <faio/common/error.hpp>
 #include <faio/common/match.hpp>
+#include <faio/log/logger.hpp>
 
-#include <iostream>
 #include <optional>
 
 /** @brief 检查成功、空值与带条件的分支，并打印选择结果。 */
@@ -17,6 +17,7 @@ int main() {
 
   const std::optional<int> absent;
   const int fallback = faio::match(
+
       absent, faio::some([](int number) { return number; }), faio::none([] { return 7; }));
 
   const char* category =
@@ -27,6 +28,6 @@ int main() {
   if (value != 42 || fallback != 7)
     return 1;
 
-  std::cout << "value=" << value << ", fallback=" << fallback << ", category=" << category << '\n';
+  faio::log::logger().info("value={}, fallback={}, category={}", value, fallback, category);
   return 0;
 }

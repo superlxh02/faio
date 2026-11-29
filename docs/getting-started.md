@@ -148,13 +148,13 @@ macOS 把 `linux` 换成 `mac`。Windows：
 .\target\cmake-build-windows-msvc-main-release\examples\quickstart.exe
 ```
 
-三种构建方式输出同一行结果：
+三种构建方式均通过日志接口输出以下消息正文：
 
 ```text
 Hello, world!
 ```
 
-程序正常退出。
+完整输出带有[默认日志格式](api/errors.md#日志)定义的前缀。程序正常退出。
 
 ## Bazel 构建
 

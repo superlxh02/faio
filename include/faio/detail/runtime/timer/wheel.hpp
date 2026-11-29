@@ -81,7 +81,7 @@ class timer_wheel {
   void add_task(std::unique_ptr<timer_task>&& task, std::size_t interval) {
     auto slot_idx = interval >> CHILD_SHIFT;
     if (slot_idx >= SLOT_SIZE) {
-      faio::log::logger()->error(
+      faio::log::logger().error(
           "TimerWheel<{}>::add_task: interval {} exceeds wheel span, "
           "slot_idx={}, clamping to last slot",
           LEVEL,
@@ -122,7 +122,7 @@ class timer_wheel {
   void remove_task(timer_task* task, std::size_t interval) {
     auto slot_idx = interval >> CHILD_SHIFT;
     if (slot_idx >= SLOT_SIZE || _wheels_slots[slot_idx] == nullptr) {
-      faio::log::logger()->warn(
+      faio::log::logger().warn(
           "TimerWheel<{}>::remove_task: invalid slot {} or empty child wheel", LEVEL, slot_idx);
       return;
     }
@@ -216,7 +216,7 @@ class timer_wheel {
   auto level_up(std::unique_ptr<timer_wheel>&& me) -> std::unique_ptr<timer_wheel<LEVEL + 1>>
     requires(LEVEL < MAX_LEVEL)
   {
-    faio::log::logger()->trace("TimerWheel<{}>::level_up: upgrading to level {}", LEVEL, LEVEL + 1);
+    faio::log::logger().trace("TimerWheel<{}>::level_up: upgrading to level {}", LEVEL, LEVEL + 1);
     return std::make_unique<timer_wheel<LEVEL + 1>>(std::move(me));
   }
 
@@ -232,7 +232,7 @@ class timer_wheel {
     }
     auto child = std::move(_wheels_slots[0]);
     _slot_map &= ~1ull;
-    faio::log::logger()->trace(
+    faio::log::logger().trace(
         "TimerWheel<{}>::level_down: downgrading to level {}", LEVEL, LEVEL - 1);
     return child;
   }
@@ -354,7 +354,7 @@ class timer_wheel<0uz> {
       prev = current;
       current = current->_next.get();
     }
-    faio::log::logger()->warn(
+    faio::log::logger().warn(
         "TimerWheel<0>::remove_task: task not found in "
         "slot {}",
         slot_idx);
@@ -436,7 +436,7 @@ class timer_wheel<0uz> {
    */
   [[nodiscard]]
   auto level_up(std::unique_ptr<timer_wheel>&& me) -> father_wheel_ptr {
-    faio::log::logger()->trace("TimerWheel<0>::level_up: upgrading to level 1");
+    faio::log::logger().trace("TimerWheel<0>::level_up: upgrading to level 1");
     return std::make_unique<father_wheel>(std::move(me));
   }
 

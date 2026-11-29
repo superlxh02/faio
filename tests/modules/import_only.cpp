@@ -71,7 +71,20 @@ int main() {
   if (!faio::block_on(stream.flush()))
     return 1;
 #elif defined(FAIO_IMPORT_NET)
-  const auto address = faio::net::socket_addr::parse("127.0.0.1", 42);
+  static_assert(requires(faio::io::io_context context) {
+    faio::net::tcp_listener::bind("127.0.0.1:0");
+    faio::net::udp_socket::bind(context, "127.0.0.1:0");
+    faio::net::tcp_stream::connect(context, "localhost:80");
+  });
+#if !defined(_WIN32)
+  static_assert(requires(faio::io::io_context context) {
+    faio::net::unix::endpoint::pathname("/tmp/faio-import.sock");
+    faio::net::unix::unix_listener::bind("/tmp/faio-import.sock", context);
+    faio::net::unix::unix_stream::connect(context, "/tmp/faio-import.sock");
+    faio::net::unix::unix_datagram::bind("/tmp/faio-import.sock", context);
+  });
+#endif
+  const auto address = faio::net::endpoint::parse("127.0.0.1", 42);
   if (!address || address->port() != 42)
     return 1;
 #elif defined(FAIO_IMPORT_FS)
@@ -86,8 +99,11 @@ int main() {
 #elif defined(FAIO_IMPORT_TIME)
   static_assert(faio::time::missed_tick_behavior::BURST != faio::time::missed_tick_behavior::SKIP);
 #elif defined(FAIO_IMPORT_LOG)
-  if (!faio::log::logger())
+  if (faio::log::logger().get_level() != faio::log::level::info)
     return 1;
+  faio::log::set_level(faio::log::level::off);
+  faio::log::info("imported logger {}", 42);
+  faio::log::set_level(faio::log::level::info);
 #elif defined(FAIO_IMPORT_TLS)
   if (!faio::tls::server_name::parse("localhost"))
     return 1;

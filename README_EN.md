@@ -144,7 +144,7 @@ The development image ships Bazel 9.2.0 and xmake 3.0.9, so all three build syst
 ## Documentation
 
 - [Quick start](docs/getting-started.md): dependencies, platform toolchains, build, module entry points and integration.
-- [Learn faio](docs/learn-faio.md): an introduction built around the quickstart and tcp_echo examples, plus topic guides and a glossary.
+- [Learn faio](docs/learn-faio.md): an introduction built around the quickstart and tcp_echo_server examples, plus topic guides and a glossary.
 - [API guide](docs/api/index.md): public headers, calling conventions and lifetimes.
 - [API reference](docs/api-reference.md): types, functions and overloads.
 - [Documentation tools](.github/site/README.md): local build and site maintenance.

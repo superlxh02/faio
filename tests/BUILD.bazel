@@ -69,12 +69,11 @@ IMPORT_COMPONENTS = [
 cc_test(
     name = "unit",
     size = "medium",
-    srcs = ["test_helpers.hpp"] + glob(
+    srcs = ["test_helpers.hpp", "test_support.hpp"] + glob(
         ["test_*.cpp"],
         exclude = [
-            "test_match_stdio_compile.cpp",
+            "test_compile_contracts.cpp",
             "test_process.cpp",
-            "test_socket_addr_literal_compile.cpp",
             "test_tls.cpp",
         ],
     ),
@@ -121,6 +120,7 @@ cc_test(
     srcs = [
         "bazel_runfiles.hpp",
         "test_helpers.hpp",
+        "test_support.hpp",
         "test_process.cpp",
     ],
     data = [":process_child"],
@@ -154,9 +154,9 @@ cc_test(
 )
 
 cc_test(
-    name = "match_stdio_module",
+    name = "log_module",
     size = "small",
-    srcs = ["modules/match_stdio_contract.cpp"],
+    srcs = ["modules/log_contract.cpp", "test_support.hpp"],
     deps = ["//:faio_module"],
 )
 
@@ -267,6 +267,10 @@ HEADER_CONTRACTS = {
     ),
     "core_headers": (
         ["modules/core_contract.cpp"],
+        "//:faio",
+    ),
+    "log_headers": (
+        ["modules/log_contract.cpp", "test_support.hpp"],
         "//:faio",
     ),
     "tls_headers": (

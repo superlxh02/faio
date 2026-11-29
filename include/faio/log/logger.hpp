@@ -1,6 +1,6 @@
 /**
  * @file faio/log/logger.hpp
- * @brief 获取 faio 日志器并配置其日志级别。
+ * @brief 终端、文件日志及格式、级别和刷新配置。
  */
 #pragma once
 

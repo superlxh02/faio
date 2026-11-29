@@ -5,7 +5,6 @@
 #include <faio/faio.hpp>
 
 #include <exception>
-#include <iostream>
 #include <optional>
 
 namespace {
@@ -20,12 +19,16 @@ faio::task<int> demonstrate() {
   if (!line)
     co_return 1;
 
-  const auto diagnostic = co_await faio::stdio::eprintln("stdio example completed");
+  const auto diagnostic = co_await faio::stdio::eprintln("stderr answer={}", answer);
   if (!diagnostic)
     co_return 1;
 
   auto output = faio::stdio::out();
-  co_return (co_await output.flush()) ? 0 : 1;
+  const auto flushed = co_await output.flush();
+  if (!flushed)
+    co_return 1;
+  faio::log::logger().info("stdio example completed");
+  co_return 0;
 }
 }  // namespace
 
@@ -34,7 +37,7 @@ int main() {
   try {
     return faio::block_on(demonstrate());
   } catch (const std::exception& failure) {
-    std::cerr << failure.what() << '\n';
+    faio::log::logger().error("标准流示例失败：{}", failure.what());
     return 1;
   }
 }

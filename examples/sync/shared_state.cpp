@@ -67,7 +67,7 @@ faio::task<void> demonstrate() {
   (void)published;
   if (first != "catalog-1" || second != "catalog-2" || third != "catalog-3")
     throw std::runtime_error("请求读取的配置错误");
-  faio::log::logger()->info("{}, {}, {}", first, second, third);
+  faio::log::logger().info("{}, {}, {}", first, second, third);
 }
 
 }  // namespace
@@ -78,7 +78,7 @@ int main() {
     faio::block_on(demonstrate());
     return 0;
   } catch (const std::exception& error) {
-    faio::log::logger()->error("共享状态示例失败：{}", error.what());
+    faio::log::logger().error("共享状态示例失败：{}", error.what());
     return 1;
   }
 }

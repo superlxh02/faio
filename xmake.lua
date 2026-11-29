@@ -140,17 +140,18 @@ if has_headers then
             {"coordination", "sync/coordination.cpp"},
             {"io_stream", "io/stream.cpp"},
             {"file_and_directory", "fs/file_and_directory.cpp"},
-            {"tcp_echo", "net/tcp_echo.cpp"},
-            {"udp_echo", "net/udp_echo.cpp"},
+            {"tcp_echo_server", "net/tcp/tcp_echo_server.cpp"},
+            {"tcp_client", "net/tcp/tcp_client.cpp"},
+            {"udp_echo_server", "net/udp/udp_echo_server.cpp"},
+            {"udp_client", "net/udp/udp_client.cpp"},
         }) do
             binary(example[1], "faio", "examples/" .. example[2])
             target_end()
         end
         if not is_plat("windows", "mingw") then
-            binary("unix_echo", "faio", "examples/net/unix_echo.cpp")
-                if has_config("faio_tests") then
-                    add_tests("run")
-                end
+            binary("unix_echo_server", "faio", "examples/net/unixsocket/unix_echo_server.cpp")
+            target_end()
+            binary("unix_client", "faio", "examples/net/unixsocket/unix_client.cpp")
             target_end()
         end
     end
@@ -166,8 +167,8 @@ if has_headers then
         header_contract("header_core_contract", "faio", "tests/modules/core_contract.cpp")
             add_tests("core")
         target_end()
-        header_contract("header_match_stdio_contract", "faio", "tests/modules/match_stdio_contract.cpp")
-            add_tests("match_stdio")
+        header_contract("header_log_contract", "faio", "tests/modules/log_contract.cpp")
+            add_tests("log")
         target_end()
         if use_tls then
             header_contract("header_tls_contract", "faio", "tests/modules/tls_contract.cpp")
@@ -289,8 +290,8 @@ if has_modules then
         named_binary("module_core_contract", "faio_module", "tests/modules/core_contract.cpp")
             add_tests("core")
         target_end()
-        named_binary("module_match_stdio_contract", "faio_module", "tests/modules/match_stdio_contract.cpp")
-            add_tests("match_stdio")
+        named_binary("module_log_contract", "faio_module", "tests/modules/log_contract.cpp")
+            add_tests("log")
         target_end()
         if use_tls then
             named_binary("module_tls_contract", "faio_module", "tests/modules/tls_contract.cpp")

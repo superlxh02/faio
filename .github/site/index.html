@@ -193,16 +193,15 @@
               tabindex="0"
             >
               <!-- QUICKSTART_CODE -->
-<pre><code><span class="keyword">#include</span> &lt;faio/faio.hpp&gt;
+              <pre><code><span class="keyword">#include</span> &lt;faio/faio.hpp&gt;
 
 <span class="keyword">#include</span> &lt;chrono&gt;
-<span class="keyword">#include</span> &lt;print&gt;
 
 <span class="keyword">using</span> <span class="keyword">namespace</span> std::chrono_literals;
 
 faio::task&lt;<span class="keyword">void</span>&gt; hello() {
   <span class="keyword">co_await</span> faio::time::sleep(<span class="number">10ms</span>);
-  std::print(<span class="string">&quot;Hello, world!\n&quot;</span>);
+  faio::log::logger().info(<span class="string">&quot;Hello, world!&quot;</span>);
 }
 
 faio::task&lt;<span class="keyword">void</span>&gt; run() {
@@ -222,66 +221,62 @@ faio::task&lt;<span class="keyword">void</span>&gt; run() {
               hidden
             >
               <!-- TCPSERVER_CODE -->
-<pre><code><span class="keyword">#include</span> &lt;faio/faio.hpp&gt;
+              <pre><code><span class="keyword">#include</span> &lt;faio/faio.hpp&gt;
 
 <span class="keyword">#include</span> &lt;array&gt;
 <span class="keyword">#include</span> &lt;exception&gt;
 <span class="keyword">#include</span> &lt;span&gt;
+<span class="keyword">#include</span> &lt;string&gt;
 <span class="keyword">#include</span> &lt;utility&gt;
 
 <span class="keyword">namespace</span> {
-<span class="keyword">const</span> <span class="keyword">auto</span> address = faio::net::socket_addr{faio::net::ipv4_addr{<span class="number">127</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">1</span>}, <span class="number">8080</span>};
 
-faio::task&lt;<span class="keyword">void</span>&gt; handle_connection(faio::net::tcp_stream stream,
-                                   faio::net::socket_addr peer) {
+faio::task&lt;<span class="keyword">void</span>&gt; echo_connection(faio::net::tcp_stream stream) {
   std::array&lt;char, <span class="number">4096</span>&gt; buffer{};
   for (;;) {
     <span class="keyword">const</span> <span class="keyword">auto</span> count = <span class="keyword">co_await</span> stream.read(buffer);
     <span class="keyword">if</span> (!count) {
-      faio::log::logger()-&gt;error(<span class="string">&quot;读取 {} 失败：{}&quot;</span>, peer.to_string(), count.error().message());
+      faio::log::logger().error(<span class="string">&quot;读取失败：{}&quot;</span>, count.error().message());
       <span class="keyword">co_return</span>;
     }
-    <span class="keyword">if</span> (*count == <span class="number">0</span>) {
-      faio::log::logger()-&gt;info(<span class="string">&quot;{} 已关闭连接&quot;</span>, peer.to_string());
+    <span class="keyword">if</span> (*count == <span class="number">0</span>)
       <span class="keyword">co_return</span>;
-    }
-
-    <span class="keyword">const</span> <span class="keyword">auto</span> written =
-        <span class="keyword">co_await</span> stream.write_all(std::span&lt;<span class="keyword">const</span> char&gt;{buffer}.first(*count));
+    <span class="keyword">const</span> <span class="keyword">auto</span> written = <span class="keyword">co_await</span> stream.write_all(std::span&lt;<span class="keyword">const</span> char&gt;{buffer}.first(*count));
     <span class="keyword">if</span> (!written) {
-      faio::log::logger()-&gt;error(<span class="string">&quot;写回 {} 失败：{}&quot;</span>, peer.to_string(), written.error().message());
+      faio::log::logger().error(<span class="string">&quot;回显失败：{}&quot;</span>, written.error().message());
       <span class="keyword">co_return</span>;
     }
   }
 }
 
-faio::task&lt;<span class="keyword">int</span>&gt; serve() {
+faio::task&lt;<span class="keyword">int</span>&gt; serve(std::string address) {
   <span class="keyword">auto</span> listener = faio::net::tcp_listener::bind(address);
   <span class="keyword">if</span> (!listener) {
-    faio::log::logger()-&gt;error(<span class="string">&quot;绑定 {} 失败：{}&quot;</span>, address.to_string(), listener.error().message());
+    faio::log::logger().error(<span class="string">&quot;绑定 {} 失败：{}&quot;</span>, address, listener.error().message());
     <span class="keyword">co_return</span> <span class="number">1</span>;
   }
-
-  faio::log::logger()-&gt;info(<span class="string">&quot;TCP 回显服务监听 {}&quot;</span>, address.to_string());
+  faio::log::logger().info(<span class="string">&quot;TCP 回显服务监听 {}&quot;</span>, address);
   for (;;) {
     <span class="keyword">auto</span> accepted = <span class="keyword">co_await</span> listener-&gt;accept();
     <span class="keyword">if</span> (!accepted) {
-      faio::log::logger()-&gt;error(<span class="string">&quot;接受连接失败：{}&quot;</span>, accepted.error().message());
+      faio::log::logger().error(<span class="string">&quot;接受连接失败：{}&quot;</span>, accepted.error().message());
       <span class="keyword">co_return</span> <span class="number">1</span>;
     }
-
-    <span class="keyword">auto</span> [stream, peer] = std::move(*accepted);
-    faio::log::logger()-&gt;info(<span class="string">&quot;接受来自 {} 的连接&quot;</span>, peer.to_string());
-    faio::spawn_detached(handle_connection(std::move(stream), peer));
+    faio::log::logger().info(<span class="string">&quot;接受连接：{}&quot;</span>, accepted-&gt;second.to_string());
+    faio::spawn_detached(echo_connection(std::move(accepted-&gt;first)));
   }
 }
 }
 
-<span class="keyword">int</span> main() {
+<span class="keyword">int</span> main(<span class="keyword">int</span> argc, char** argv) {
+  <span class="keyword">if</span> (argc &gt; <span class="number">2</span>) {
+    faio::log::logger().error(<span class="string">&quot;用法：{} [监听地址]&quot;</span>, argv[<span class="number">0</span>]);
+    <span class="keyword">return</span> <span class="number">2</span>;
+  }
   try {
-    <span class="keyword">return</span> faio::block_on(serve());
+    <span class="keyword">return</span> faio::block_on(serve(argc == <span class="number">2</span> ? argv[<span class="number">1</span>] : <span class="string">&quot;127.0.0.1:8080&quot;</span>));
   } catch (<span class="keyword">const</span> std::exception&amp; error) {
-    faio::log::logger()-&gt;error(<span class="string">&quot;TCP 回显服务异常退出：{}&quot;</span>, error.what());
+    faio::log::logger().error(<span class="string">&quot;TCP 回显服务器失败：{}&quot;</span>, error.what());
     <span class="keyword">return</span> <span class="number">1</span>;
   }
 }</code></pre>

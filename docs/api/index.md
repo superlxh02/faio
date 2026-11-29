@@ -50,7 +50,7 @@
 | `<faio/sync/channel.hpp>` | 任务间传送消息的 MPSC 通道 |
 | `<faio/time/timer.hpp>` | 休眠、周期定时器和 I/O 超时 |
 | `<faio/common/error.hpp>` | 错误与结果类型 |
-| `<faio/log/logger.hpp>` | 获取日志记录器和调整日志级别 |
+| `<faio/log/logger.hpp>` | 配置终端与文件日志、行格式和记录级别 |
 | `<faio/tls/handshake.hpp>` | 配置信任、发起或接纳握手 |
 | `<faio/tls/stream.hpp>` | 读写已建立的 TLS 连接 |
 | `<faio/process/command.hpp>` | 配置、启动命令、等待退出或捕获输出 |

@@ -45,7 +45,7 @@ auto handle_connection(faio::net::tcp_stream stream, bool echo, bool inline_echo
   while (true) {
     auto read_res = co_await stream.read(buf);
     if (!read_res) {
-      faio::log::logger()->debug("tcp read failed: {}", read_res.error().message());
+      faio::log::logger().debug("tcp read failed: {}", read_res.error().message());
       break;
     }
 
@@ -84,7 +84,7 @@ auto handle_connection(faio::net::tcp_stream stream, bool echo, bool inline_echo
       auto write_res =
           co_await stream.write_all(std::span<const char>(response.data(), response.size()));
       if (!write_res) {
-        faio::log::logger()->debug("tcp write failed: {}", write_res.error().message());
+        faio::log::logger().debug("tcp write failed: {}", write_res.error().message());
         co_return;
       }
       request_buffer.erase(0, end + 4);
@@ -97,29 +97,29 @@ auto handle_connection(faio::net::tcp_stream stream, bool echo, bool inline_echo
 /** @brief 绑定基准端口并提交各连接处理任务。 */
 auto run_server(const tcp_benchmark_config& config) -> faio::task<int> {
   const auto capabilities = faio::io::io_context::current().domain()->capabilities();
-  faio::log::logger()->info("faio tcp benchmark IO backend: {} (native files={})",
+  faio::log::logger().info("faio tcp benchmark IO backend: {} (native files={})",
                             capabilities.backend,
                             capabilities.native_filesystem);
-  faio::log::logger()->flush();
-  auto addr_res = faio::net::address::parse(config.host, config.port);
+  faio::log::logger().flush();
+  auto addr_res = faio::net::endpoint::parse(config.host, config.port);
   if (!addr_res) {
-    faio::log::logger()->error("parse address failed: {}", addr_res.error().message());
+    faio::log::logger().error("parse address failed: {}", addr_res.error().message());
     co_return 1;
   }
 
   auto listener_res = faio::net::tcp_listener::bind(addr_res.value());
   if (!listener_res) {
-    faio::log::logger()->error("bind failed: {}", listener_res.error().message());
+    faio::log::logger().error("bind failed: {}", listener_res.error().message());
     co_return 1;
   }
 
   auto listener = std::move(listener_res.value());
-  faio::log::logger()->info("faio tcp benchmark listening on {}:{}", config.host, config.port);
+  faio::log::logger().info("faio tcp benchmark listening on {}:{}", config.host, config.port);
 
   while (true) {
     auto accept_res = co_await listener.accept();
     if (!accept_res) {
-      faio::log::logger()->error("accept failed: {}", accept_res.error().message());
+      faio::log::logger().error("accept failed: {}", accept_res.error().message());
       co_return 1;
     }
     auto [stream, _peer] = std::move(accept_res.value());
@@ -131,7 +131,7 @@ auto run_server(const tcp_benchmark_config& config) -> faio::task<int> {
 
 /** @brief 解析参数并启动 faio TCP 回显或 HTTP 基准服务。 */
 int main(int argc, char** argv) {
-  faio::log::logger()->set_level(spdlog::level::info);
+  faio::log::logger().set_level(faio::log::level::info);
 
   tcp_benchmark_config config;
   if (argc > 1) {
@@ -185,6 +185,6 @@ int main(int argc, char** argv) {
     runtime_config._max_io_delay = std::chrono::microseconds(std::stoll(value));
   faio::runtime::configure(runtime_config);
   if (current_thread)
-    faio::log::logger()->info("faio tcp benchmark runtime: current_thread");
+    faio::log::logger().info("faio tcp benchmark runtime: current_thread");
   return faio::block_on(run_server(config));
 }

@@ -14,7 +14,7 @@ namespace faio::detail {
 /** @brief 记录继承窃取策略冲突的诊断。 */
 inline void warn_inherited_stealing_conflict() noexcept {
   try {
-    faio::log::logger()->warn(
+    faio::log::logger().warn(
         "task scheduling conflict: stealing requested=enabled inherited=disabled effective=disabled");
   } catch (...) {
   }
@@ -23,7 +23,7 @@ inline void warn_inherited_stealing_conflict() noexcept {
 /** @brief 记录继承调度绑定冲突的诊断。 */
 inline void warn_inherited_binding_conflict(const task_scheduling_policy& inherited) noexcept {
   try {
-    faio::log::logger()->warn(
+    faio::log::logger().warn(
         "task scheduling conflict: bind_core requested=disabled inherited=enabled "
         "effective=enabled worker={} cpu={}",
         inherited.bound_worker,

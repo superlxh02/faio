@@ -17,7 +17,7 @@ faio::task<int> fetch(int id) {
 faio::task<void> use_task() {
   auto work = fetch(21);              // 只创建协程帧
   const int value = co_await std::move(work);
-  faio::log::logger()->info("value={}", value);
+  faio::log::logger().info("value={}", value);
 }
 ```
 
@@ -219,9 +219,9 @@ faio::task<int> parse(bool valid) {
 faio::task<void> recover() {
   try {
     const int value = co_await parse(false);
-    faio::log::logger()->info("value={}", value);
+    faio::log::logger().info("value={}", value);
   } catch (const std::invalid_argument& error) {
-    faio::log::logger()->error("parse failed: {}", error.what());
+    faio::log::logger().error("parse failed: {}", error.what());
   }
 }
 ```

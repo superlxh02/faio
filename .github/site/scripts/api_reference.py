@@ -79,8 +79,10 @@ def source_model():
 
 def public_text(value, spec):
     replacements = {
+        '::faio::net::unix::detail::': 'faio::net::unix::',
+        'faio::net::unix::detail::': 'faio::net::unix::',
         '::faio::net::detail::': 'faio::net::', 'faio::net::detail::': 'faio::net::',
-        '::faio::': 'faio::', 'detail::socket_addr': 'socket_addr',
+        '::faio::': 'faio::', 'detail::endpoint': 'endpoint',
         'detail::ipv4_addr': 'ipv4_addr', 'detail::ipv6_addr': 'ipv6_addr',
         'detail::host_port': 'host_port', 'detail::owned_native_socket': 'owned_native_socket',
     }
@@ -95,13 +97,13 @@ def public_text(value, spec):
     for old, new in spec.get('bindings', {}).items():
         value = re.sub(r'\b' + re.escape(old) + r'\b', new, value)
     if spec.get('parent') == 'faio::net::tcp_stream':
-        value = re.sub(r'basic_(read_half|write_half)\s*<\s*tcp_stream,\s*socket_addr,\s*(true|false)\s*>',
+        value = re.sub(r'basic_(read_half|write_half)\s*<\s*tcp_stream,\s*endpoint,\s*(true|false)\s*>',
                        lambda m: ('owned_' if m[2] == 'true' else '') + m[1], value)
     for short in ('mutex', 'semaphore', 'condition_variable', 'latch', 'barrier'):
         value = re.sub(r'\b(?:faio::sync::)?basic_' + short + r'\s*<\s*(?:faio::)?default_scheduler\s*>', 'faio::sync::' + short, value)
     value = re.sub(r'\b(?:faio::)?basic_scope_context\s*<\s*(?:faio::)?default_scheduler\s*>', 'faio::scope_context', value)
     for alias in ('datagram_message', 'datagram_send', 'owned_datagram'):
-        value = re.sub(r'\b' + alias + r'\s*<\s*(?:faio::net::)?socket_addr\s*>', alias, value)
+        value = re.sub(r'\b' + alias + r'\s*<\s*(?:faio::net::)?endpoint\s*>', alias, value)
     return re.sub(r'\s+', ' ', value).strip()
 
 
@@ -116,7 +118,13 @@ def template_declaration(node, spec):
         if default:
             value += ' = ' + default
         params.append(public_text(value, spec))
-    return 'template <' + ', '.join(params) + '>\n' if params else ''
+    declaration = 'template <' + ', '.join(params) + '>\n' if params else ''
+    if (spec['public'].startswith('faio::log')
+            or spec.get('group') == 'network' and node.findtext('name') in ('bind', 'connect', 'from_string')):
+        requirement = public_text(text(node.find('requiresclause')), spec)
+        if requirement:
+            declaration += 'requires ' + requirement + '\n'
+    return declaration
 
 
 def suffix(args):
@@ -236,7 +244,10 @@ def generate(model):
         if spec.get('example'):
             result += [' * @par 使用示例', ' * @code{.cpp}', *[' * ' + line for line in spec['example'].splitlines()], ' * @endcode']
         result.append(' */')
-        result.append(('' if spec.get('concrete') else template_declaration(node, spec)) + 'class ' + short + ' {\npublic:')
+        bases = [public_text(text(base), spec) for base in node.findall('basecompoundref')
+                 if base.get('prot') == 'public'] if spec.get('bases') else []
+        inheritance = ' : ' + ', '.join('public ' + base for base in bases) if bases else ''
+        result.append(('' if spec.get('concrete') else template_declaration(node, spec)) + 'class ' + short + inheritance + ' {\npublic:')
         seen = set()
         pending = set(spec.get('members', ())) | set(spec.get('fields', ()))
         for member in model.functions(spec['source']):
@@ -272,7 +283,8 @@ def generate(model):
                 result.append('/** @brief ' + spec['fields'][name] + ' */\nenum ' + ('class ' if member.get('strong') == 'yes' else '') + name + ' {\n' + ',\n'.join(entries) + '\n};')
                 pending.discard(name)
             elif not re.search(r'\bdetail::', value):
-                result.append('/** @brief ' + spec['fields'][name] + ' */\n' + ('using ' + name + ' = ' + value if member.get('kind') == 'typedef' else value + ' ' + name) + ';')
+                initializer = public_text(text(member.find('initializer')), spec) if spec.get('initializers') else ''
+                result.append('/** @brief ' + spec['fields'][name] + ' */\n' + ('using ' + name + ' = ' + value if member.get('kind') == 'typedef' else value + ' ' + name + (' ' + initializer if initializer else '')) + ';')
                 pending.discard(name)
         if pending:
             raise RuntimeError(f"Missing selected members in {spec['public']}: {', '.join(sorted(pending))}")
@@ -295,9 +307,6 @@ def generate(model):
     for namespace, alias, target, group, brief in [
         ('faio','expected','std::expected<T, error>','errors','成功值或 faio::error；void 表示成功无业务值。'),
         ('faio::fs','path','std::filesystem::path','filesystem','文件系统路径值。'),
-        ('faio::net','address','socket_addr','network','SocketAddr 的兼容名称。'),
-        ('faio::net','v4addr','ipv4_addr','network','Ipv4Addr 的兼容名称。'),
-        ('faio::net','v6addr','ipv6_addr','network','Ipv6Addr 的兼容名称。'),
     ]:
         output.append('namespace ' + namespace + ' {\n/** @brief ' + brief + '\n * @ingroup ' + group + '\n */\n' + ('template <class T>\n' if alias == 'expected' else '') + 'using ' + alias + ' = ' + target + ';\n}')
     for spec in EXPORTS:
@@ -323,7 +332,7 @@ def generate(model):
             raise RuntimeError(f"Missing selected functions in {spec['public']}: {', '.join(sorted(pending))}")
         output.append('}')
     generated = '\n\n'.join(output)
-    if re.search(r'\bdetail::|include/faio/detail', generated):
+    if re.search(r'\bdetail::|include/faio/detail|\bspdlog\b', generated):
         raise RuntimeError('Implementation type leaked into public declaration view')
     if MISSING:
         raise RuntimeError('Missing API documentation:\n' + '\n'.join(sorted(MISSING)))
@@ -390,6 +399,19 @@ def validate_reference(report, output):
         for member in compound.findall('member'):
             anchor = member.get('refid').removeprefix(page + '_1')
             required_targets.add(page + '.html#' + anchor)
+    namespaces = {c.findtext('name'): c for c in compounds if c.get('kind') == 'namespace'}
+    for namespace, name, group, _, values in ENUMS:
+        owner = namespaces.get(namespace)
+        matches = [] if owner is None else [m for m in owner.findall('member')
+                                           if m.get('kind') == 'enum' and m.findtext('name') == name]
+        if len(matches) != 1:
+            raise RuntimeError('Missing public enum: ' + namespace + '::' + name)
+        enum_id = matches[0].get('refid')
+        group_xml = ET.parse(PUBLIC / 'xml' / ('group__' + group + '.xml'))
+        enum = group_xml.find('.//memberdef[@id="' + enum_id + '"]')
+        published_values = set() if enum is None else {v.findtext('name') for v in enum.findall('enumvalue')}
+        if published_values != set(values):
+            raise RuntimeError('Public enum value coverage changed: ' + namespace + '::' + name)
     missing = required_targets - search_targets
     if missing:
         raise RuntimeError('Selected API missing from search: ' + ', '.join(sorted(missing)))
@@ -415,7 +437,7 @@ def validate_reference(report, output):
         if path.suffix not in ('.html', '.js'):
             continue
         source = path.read_text(encoding='utf-8')
-        if re.search(r'detail(?:::|/|_1_1)|resource_state|UNRESOLVED', source):
+        if re.search(r'detail(?:::|/|_1_1)|resource_state|UNRESOLVED|\bspdlog\b', source):
             raise RuntimeError('Implementation symbol leaked into API reference: ' + path.name)
         if path.name.endswith('_source.html') or path.name == 'files.html':
             raise RuntimeError('Source index leaked into API reference: ' + path.name)

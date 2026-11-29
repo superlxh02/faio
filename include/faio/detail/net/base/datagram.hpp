@@ -53,7 +53,7 @@ class base_datagram : public impl_send<base_datagram<Datagram, Addr>, Addr>,
    * 握手。
    */
   auto connect(Addr address) const -> task<expected<void>> {
-    return connect_owned(resource(), std::move(address));
+    return connect_owned(socket_.share(), std::move(address));
   }
 
   /** @brief 请求关闭 socket 的指定传输方向。 */
@@ -194,9 +194,8 @@ class base_datagram : public impl_send<base_datagram<Datagram, Addr>, Addr>,
   }
 
   /** @brief 持有数据报套接字直至连接完成，再交付结果或错误。 */
-  static auto connect_owned(std::shared_ptr<io::detail::resource_state> resource, Addr address)
-      -> task<expected<void>> {
-    co_return co_await io::connect(std::move(resource), address.sockaddr(), address.length());
+  static auto connect_owned(socket owner, Addr address) -> task<expected<void>> {
+    co_return co_await io::connect(owner.resource(), address.sockaddr(), address.length());
   }
 
   socket socket_; /**< 持有或共享底层 socket 包装，在挂起期间保持原生资源身份有效。 */

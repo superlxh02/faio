@@ -14,7 +14,7 @@ python3 .github/site/scripts/docs.py build
 python3 .github/site/scripts/docs.py check
 ```
 
-`setup` 只需要跑一次。它把 `package.json` 和 lock 文件复制到 `target/docs/`，再用 `npm ci` 装好 Mermaid 和代码高亮要用的资源。`build` 才是完整构建：先确认 `docs/api/` 里没有引用实现层接口，然后在 `target/docs/staging` 下装配整站，mdBook 输出到 `book/`，静态首页把 `examples/quickstart.cpp` 的示例抽出来高亮后填进 `index.html`，另外补上 `404.html`、`.nojekyll` 和许可证文件。装配完成后检查站内链接、锚点和资源，全部通过才把暂存目录换成 `target/site/`，中途失败时旧站点原样留在原地。`check` 单独重跑一遍链接检查，改完文档想快速确认时用。
+`setup` 只需要跑一次。它把 `package.json` 和 lock 文件复制到 `target/docs/`，再用 `npm ci` 装好 Mermaid 和代码高亮要用的资源。`build` 才是完整构建：先确认 `docs/api/` 里没有引用实现层接口，然后在 `target/docs/staging` 下装配整站，mdBook 输出到 `book/`，静态首页把 `examples/quickstart.cpp` 和 `examples/net/tcp/tcp_echo_server.cpp` 的示例抽出来高亮后填进 `index.html`，另外补上 `404.html`、`.nojekyll` 和许可证文件。装配完成后检查站内链接、锚点和资源，全部通过才把暂存目录换成 `target/site/`，中途失败时旧站点原样留在原地。`check` 单独重跑一遍链接检查，改完文档想快速确认时用。
 
 首页源码保留静态示例，直接打开也可查看代码；构建时按 `examples/` 中的实际源码重新生成两个代码区。
 

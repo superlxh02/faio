@@ -147,14 +147,55 @@ class ipv6_addr {
   in6_addr ip_{}; /**< 拥有的 IP 地址值，按所属地址类型保存其字节序。 */
 };
 
+/** @brief 借用已拆分的 host:port 文本，端口使用主机字节序。 */
+struct endpoint_parts {
+  std::string_view host;
+  std::uint16_t port;
+};
+
+/** @brief 校验 host:port 结构和数字端口，IPv6 必须使用方括号。 */
+[[nodiscard]] inline auto split_endpoint(std::string_view text) -> expected<endpoint_parts> {
+  if (text.empty() || text.find('\0') != std::string_view::npos)
+    return std::unexpected{make_error(EINVAL)};
+  std::string_view host;
+  std::string_view service;
+  if (text.starts_with('[')) {
+    const auto close = text.find(']');
+    if (close == std::string_view::npos || close + 1 >= text.size() || text[close + 1] != ':')
+      return std::unexpected{make_error(EINVAL)};
+    host = text.substr(1, close - 1);
+    service = text.substr(close + 2);
+    const auto scope = host.find('%');
+    if (!valid_ipv6_literal(host.substr(0, scope))
+        || (scope != std::string_view::npos && !valid_address_scope(host.substr(scope + 1))))
+      return std::unexpected{make_error(EINVAL)};
+  } else {
+    const auto colon = text.find(':');
+    if (colon == std::string_view::npos || text.find(':', colon + 1) != std::string_view::npos)
+      return std::unexpected{make_error(EINVAL)};
+    host = text.substr(0, colon);
+    service = text.substr(colon + 1);
+    for (const unsigned char character : host)
+      if (character <= 0x20 || character == 0x7f || character == '[' || character == ']')
+        return std::unexpected{make_error(EINVAL)};
+  }
+  if (host.empty() || !valid_address_decimal(service, 65535))
+    return std::unexpected{make_error(EINVAL)};
+  std::uint16_t port{};
+  const auto [end, error] = std::from_chars(service.data(), service.data() + service.size(), port);
+  if (error != std::errc{} || end != service.data() + service.size())
+    return std::unexpected{make_error(EINVAL)};
+  return endpoint_parts{host, port};
+}
+
 /**  @brief 拥有型 IP 端点，完整保存 IPv6 scope id 与 flow info。 */
-class socket_addr {
+class endpoint {
  public:
   /** @brief 复制 IP 和端口或原生套接字地址，构造端点。 */
-  socket_addr() noexcept = default;
+  endpoint() noexcept = default;
 
   /** @brief 复制 IP 和端口或原生套接字地址，构造端点。 */
-  socket_addr(const struct sockaddr* address, std::size_t length) noexcept {
+  endpoint(const struct sockaddr* address, std::size_t length) noexcept {
     if (address
         && length >= offsetof(struct sockaddr, sa_family) + sizeof(decltype(::sockaddr{}.sa_family))
         && length <= sizeof(storage_)
@@ -164,7 +205,7 @@ class socket_addr {
   }
 
   /** @brief 复制 IP 和端口或原生套接字地址，构造端点。 */
-  socket_addr(ipv4_addr ip, std::uint16_t port) noexcept {
+  endpoint(ipv4_addr ip, std::uint16_t port) noexcept {
     auto* address = reinterpret_cast<sockaddr_in*>(&storage_);
     address->sin_family = AF_INET;
     address->sin_port = htons(port);
@@ -173,7 +214,7 @@ class socket_addr {
   }
 
   /** @brief 复制 IP 和端口或原生套接字地址，构造端点。 */
-  socket_addr(const ipv6_addr& ip, std::uint16_t port, std::uint32_t scope = 0) noexcept {
+  endpoint(const ipv6_addr& ip, std::uint16_t port, std::uint32_t scope = 0) noexcept {
     auto* address = reinterpret_cast<sockaddr_in6*>(&storage_);
     address->sin6_family = AF_INET6;
     address->sin6_port = htons(port);
@@ -190,10 +231,10 @@ class socket_addr {
   }
 
   /** @brief 替换 socket 地址中的 IP 地址。 */
-  void set_ip(ipv4_addr ip) noexcept { *this = socket_addr{ip, port()}; }
+  void set_ip(ipv4_addr ip) noexcept { *this = endpoint{ip, port()}; }
 
   /** @brief 替换 socket 地址中的 IP 地址。 */
-  void set_ip(const ipv6_addr& ip) noexcept { *this = socket_addr{ip, port(), scope_id()}; }
+  void set_ip(const ipv6_addr& ip) noexcept { *this = endpoint{ip, port(), scope_id()}; }
 
   /** @brief 返回主机字节序的端口号。 */
   [[nodiscard]] auto port() const noexcept -> std::uint16_t {
@@ -265,11 +306,11 @@ class socket_addr {
 
   /**  @brief 数字地址解析；支持 IPv6 的 %数字 / %接口名作用域，不执行 DNS。 */
   [[nodiscard]] static auto numeric_parse(std::string_view host, std::uint16_t port)
-      -> expected<socket_addr> {
+      -> expected<endpoint> {
     if (host.find('\0') != std::string_view::npos)
       return std::unexpected{make_error(EINVAL)};
     if (auto ip = ipv4_addr::parse(host))
-      return socket_addr{*ip, port};
+      return endpoint{*ip, port};
     std::uint32_t scope{};
     if (const auto pos = host.find('%'); pos != std::string_view::npos) {
       const auto suffix = host.substr(pos + 1);
@@ -283,7 +324,7 @@ class socket_addr {
       host = host.substr(0, pos);
     }
     if (auto ip = ipv6_addr::parse(host))
-      return socket_addr{*ip, port, scope};
+      return endpoint{*ip, port, scope};
     return std::unexpected{make_error(EINVAL)};
   }
 
@@ -291,57 +332,36 @@ class socket_addr {
    *  @brief 同步纯数字解析；域名应使用 lookup_host，不在 worker 中执行阻塞
    * DNS。
    */
-  [[nodiscard]] static auto parse(std::string_view host, std::uint16_t port)
-      -> expected<socket_addr> {
+  [[nodiscard]] static auto parse(std::string_view host, std::uint16_t port) -> expected<endpoint> {
     return numeric_parse(host, port);
   }
 
   /**  @brief 解析包含端口的数字端点，IPv6 要求 [地址]:端口 格式。 */
-  [[nodiscard]] static auto parse(std::string_view endpoint) -> expected<socket_addr> {
-    std::string_view host;
-    std::string_view service;
-    if (endpoint.starts_with('[')) {
-      const auto close = endpoint.find(']');
-      if (close == std::string_view::npos || close + 1 >= endpoint.size()
-          || endpoint[close + 1] != ':')
-        return std::unexpected{make_error(EINVAL)};
-      host = endpoint.substr(1, close - 1);
-      service = endpoint.substr(close + 2);
-    } else {
-      const auto colon = endpoint.find(':');
-      if (colon == std::string_view::npos
-          || endpoint.find(':', colon + 1) != std::string_view::npos)
-        return std::unexpected{make_error(EINVAL)};
-      host = endpoint.substr(0, colon);
-      service = endpoint.substr(colon + 1);
-    }
-    unsigned port{};
-    const auto [end, error] =
-        std::from_chars(service.data(), service.data() + service.size(), port);
-    if (service.empty() || error != std::errc{} || end != service.data() + service.size()
-        || port > 65535)
-      return std::unexpected{make_error(EINVAL)};
-    return numeric_parse(host, static_cast<std::uint16_t>(port));
+  [[nodiscard]] static auto parse(std::string_view text) -> expected<endpoint> {
+    const auto parts = split_endpoint(text);
+    if (!parts)
+      return std::unexpected{parts.error()};
+    return numeric_parse(parts->host, parts->port);
   }
 
   /** @brief 从字面量构造端点；IPv4:port 或 [IPv6]:port 的格式在编译期校验。 */
-  [[nodiscard]] static auto from_string(socket_addr_literal endpoint) -> expected<socket_addr> {
-    return parse(endpoint.value());
+  [[nodiscard]] static auto from_string(endpoint_literal text) -> expected<endpoint> {
+    return parse(text.value());
   }
 
   /** @brief 按字面量规则校验并解析运行时文本；字符数组需显式转为 string_view。 */
   template <typename Text>
     requires(!std::is_array_v<std::remove_reference_t<Text>>
              && std::convertible_to<Text, std::string_view>)
-  [[nodiscard]] static auto from_string(Text&& endpoint) -> expected<socket_addr> {
-    const std::string_view text{std::forward<Text>(endpoint)};
-    if (!valid_socket_addr_literal(text))
+  [[nodiscard]] static auto from_string(Text&& input) -> expected<endpoint> {
+    const std::string_view text{std::forward<Text>(input)};
+    if (!valid_endpoint_literal(text))
       return std::unexpected{make_error(EINVAL)};
     return parse(text);
   }
 
   /** @brief 比较两个地址值是否相等。 */
-  friend auto operator==(const socket_addr& a, const socket_addr& b) noexcept -> bool {
+  friend auto operator==(const endpoint& a, const endpoint& b) noexcept -> bool {
     if (a.family() != b.family() || a.port() != b.port())
       return false;
     if (a.is_ipv4())
@@ -388,9 +408,9 @@ struct formatter<faio::net::detail::ipv6_addr> : formatter<string_view> {
 
 /** @brief IP 端点地址的标准格式化适配。 */
 template <>
-struct formatter<faio::net::detail::socket_addr> : formatter<string_view> {
+struct formatter<faio::net::detail::endpoint> : formatter<string_view> {
   /** @brief 将地址的文本表示写入格式化上下文。 */
-  auto format(const faio::net::detail::socket_addr& value, format_context& context) const {
+  auto format(const faio::net::detail::endpoint& value, format_context& context) const {
     return formatter<string_view>::format(value.to_string(), context);
   }
 };

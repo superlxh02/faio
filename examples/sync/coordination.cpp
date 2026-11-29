@@ -89,7 +89,7 @@ faio::task<void> demonstrate() {
   const int total = std::move(result.body).value_or_throw();
   if (total != 63)
     throw std::runtime_error("两个分片的汇总结果错误");
-  faio::log::logger()->info("全部分片处理完毕，结果之和为 {}", total);
+  faio::log::logger().info("全部分片处理完毕，结果之和为 {}", total);
 }
 
 }  // namespace
@@ -100,7 +100,7 @@ int main() {
     faio::block_on(demonstrate());
     return 0;
   } catch (const std::exception& error) {
-    faio::log::logger()->error("任务协调示例失败：{}", error.what());
+    faio::log::logger().error("任务协调示例失败：{}", error.what());
     return 1;
   }
 }

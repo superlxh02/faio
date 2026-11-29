@@ -20,8 +20,8 @@ cc_binary(
 )
 
 # Each program returns a nonzero status on a contract failure. cc_test also
-# permits `bazel run //examples:<name>` for individual examples. The two echo
-# servers stay running by design, so they are binaries rather than tests.
+# permits `bazel run //examples:<name>` for individual examples. Network
+# servers and clients are separate binaries and run together in paired tests.
 HEADER_EXAMPLES = {
     "match_basics": "common/match.cpp",
     "stdio_console": "stdio/console.cpp",
@@ -53,9 +53,13 @@ HEADER_EXAMPLES = {
     for name, source in HEADER_EXAMPLES.items()
 ]
 
-SERVER_EXAMPLES = {
-    "tcp_echo": "net/tcp_echo.cpp",
-    "udp_echo": "net/udp_echo.cpp",
+NETWORK_EXAMPLES = {
+    "tcp_echo_server": "net/tcp/tcp_echo_server.cpp",
+    "tcp_client": "net/tcp/tcp_client.cpp",
+    "udp_echo_server": "net/udp/udp_echo_server.cpp",
+    "udp_client": "net/udp/udp_client.cpp",
+    "unix_echo_server": "net/unixsocket/unix_echo_server.cpp",
+    "unix_client": "net/unixsocket/unix_client.cpp",
 }
 
 [
@@ -63,22 +67,14 @@ SERVER_EXAMPLES = {
         name = name,
         srcs = [source],
         features = ["-cpp_modules"],
+        target_compatible_with = select({
+            "@platforms//os:windows": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }) if name.startswith("unix_") else [],
         deps = ["//:faio"],
     )
-    for name, source in SERVER_EXAMPLES.items()
+    for name, source in NETWORK_EXAMPLES.items()
 ]
-
-cc_test(
-    name = "unix_echo",
-    size = "small",
-    srcs = ["net/unix_echo.cpp"],
-    features = ["-cpp_modules"],
-    target_compatible_with = select({
-        "@platforms//os:windows": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
-    deps = ["//:faio"],
-)
 
 TLS_FIXTURES = ["//tests:fixtures/" + path for path in [
     "server.pem",

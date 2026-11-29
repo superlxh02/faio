@@ -174,7 +174,7 @@ int main(int argc, char** argv) {
     const std::string_view selection = argc > 4 ? argv[4] : "all";
     if (!n || !workers || (selection != "all" && selection != "io" && selection != "cpu"))
       throw std::invalid_argument("invalid count, workers or suite");
-    faio::log::logger()->set_level(spdlog::level::off);
+    faio::log::logger().set_level(faio::log::level::off);
     auto config = faio::config_builder{}
                       .set_num_workers(workers)
                       .set_max_blocking_threads(workers)

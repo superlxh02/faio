@@ -47,7 +47,7 @@ faio::task<void> show_custom_awaiter() {
   if (answer != 42) {
     throw std::logic_error("自定义操作应返回 42");
   }
-  faio::log::logger()->info("同步完成的操作返回 {}", answer);
+  faio::log::logger().info("同步完成的操作返回 {}", answer);
 }
 
 /**
@@ -138,9 +138,9 @@ int main() {
     input.reset();
     if (answer != 42)
       throw std::logic_error("异步回调结果应为 42");
-    faio::log::logger()->info("外部线程完成的操作返回 {}", answer);
+    faio::log::logger().info("外部线程完成的操作返回 {}", answer);
   } catch (const std::exception& error) {
-    faio::log::logger()->error("自定义等待操作失败：{}", error.what());
+    faio::log::logger().error("自定义等待操作失败：{}", error.what());
     return 1;
   }
 }

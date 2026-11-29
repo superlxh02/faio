@@ -9,7 +9,7 @@
 ```cpp
 faio::task<void> hello() {
   co_await faio::time::sleep(10ms);
-  std::print("Hello, world!\n");
+  faio::log::logger().info("Hello, world!");
 }
 
 faio::task<void> run() {
@@ -21,11 +21,13 @@ int main() {
 }
 ```
 
-构建和运行方式见[快速开始](../getting-started.md)。运行后输出：
+构建和运行方式见[快速开始](../getting-started.md)。程序通过日志接口输出以下消息正文：
 
 ```text
 Hello, world!
 ```
+
+默认日志还包含时间、级别、日志器名称和线程编号，格式配置见[日志 API](../api/errors.md#日志)。
 
 ## `task<void>` 是惰性的
 
