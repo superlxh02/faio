@@ -9,7 +9,7 @@
 
 namespace faio::net::detail {
 /** @brief 为导入或新建 socket 设置平台必要的非阻塞及继承属性。 */
-inline expected<void> prepare_native_socket(native_socket_type descriptor) noexcept {
+inline Expected<void> prepare_native_socket(NativeSocketType descriptor) noexcept {
   if (auto prepared = prepare_socket_descriptor(descriptor); !prepared)
     return prepared;
 #ifdef SO_NOSIGPIPE
@@ -28,14 +28,14 @@ inline expected<void> prepare_native_socket(native_socket_type descriptor) noexc
 }
 
 /** @brief BSD 创建或 accept 时不保证原子设置标志，仍须完整准备并配置 SIGPIPE。 */
-inline expected<void> prepare_created_native_socket(native_socket_type descriptor) noexcept {
+inline Expected<void> prepare_created_native_socket(NativeSocketType descriptor) noexcept {
   return prepare_native_socket(descriptor);
 }
 
 /** @brief 创建平台 socket 并在失败时归还已经取得的句柄。 */
-inline expected<native_socket_type> create_native_socket(int domain,
-                                                         int type,
-                                                         int protocol) noexcept {
+inline Expected<NativeSocketType> create_native_socket(int domain,
+                                                       int type,
+                                                       int protocol) noexcept {
   const int descriptor = ::socket(domain, type, protocol);
   if (descriptor < 0)
     return std::unexpected{socket_error()};
@@ -43,9 +43,9 @@ inline expected<native_socket_type> create_native_socket(int domain,
 }
 
 /** @brief 尝试接受一个原生连接，结果保留暂不可用与永久错误的区别。 */
-inline native_socket_type accept_native_socket(native_socket_type descriptor,
-                                               sockaddr* address,
-                                               socklen_t* length) noexcept {
+inline NativeSocketType accept_native_socket(NativeSocketType descriptor,
+                                             sockaddr* address,
+                                             socklen_t* length) noexcept {
   return ::accept(descriptor, address, length);
 }
 
@@ -64,13 +64,13 @@ inline void set_native_address_length(sockaddr_un& address, socklen_t length) no
 }
 
 /** @brief 构造 Linux 抽象 Unix 地址，不支持的平台返回错误。 */
-inline expected<socklen_t> make_abstract_address(sockaddr_un&, std::string_view) {
+inline Expected<socklen_t> make_abstract_address(sockaddr_un&, std::string_view) {
   return std::unexpected{make_error(ENOTSUP)};
 }
 
 /** @brief 查询 Unix 连接对端的进程或用户凭据。 */
 template <class Credentials>
-inline expected<Credentials> socket_peer_credentials(native_socket_type descriptor) noexcept {
+inline Expected<Credentials> socket_peer_credentials(NativeSocketType descriptor) noexcept {
   uid_t uid{};
   gid_t gid{};
   if (::getpeereid(descriptor, &uid, &gid) < 0)
@@ -79,7 +79,7 @@ inline expected<Credentials> socket_peer_credentials(native_socket_type descript
 }
 
 /** @brief 将管道描述符设置为非阻塞并在 exec 时关闭。 */
-inline expected<void> prepare_native_pipe(int descriptor) noexcept {
+inline Expected<void> prepare_native_pipe(int descriptor) noexcept {
   if (auto prepared = prepare_socket_descriptor(descriptor); !prepared)
     return prepared;
 #ifdef F_SETNOSIGPIPE

@@ -10,6 +10,6 @@
 namespace faio::io::detail {
 #if defined(__linux__)
 /** @brief epoll 的具体就绪后端类型，不负责平台选择或对象所有权管理。 */
-using epoll_backend = basic_readiness_adapter<basic_reactor_box<epoll_reactor>>;
+using EpollBackend = BasicReadinessAdapter<BasicReactorBox<EpollReactor>>;
 #endif
 }  // namespace faio::io::detail

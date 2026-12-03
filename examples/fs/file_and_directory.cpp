@@ -28,11 +28,11 @@ std::filesystem::path create_work_directory() {
 }
 
 /** @brief 写入并重新读取一个文件，随后遍历目录确认条目存在。 */
-faio::task<int> demonstrate(const std::filesystem::path& work_directory) {
+faio::Task<int> demonstrate(const std::filesystem::path& work_directory) {
   constexpr std::string_view message{"hello faio\n"};
   const auto path = work_directory / "message.txt";
 
-  auto file = co_await faio::fs::file::create(path);
+  auto file = co_await faio::fs::File::create(path);
   if (!file) {
     faio::log::logger().error("创建文件失败：{}", file.error().message());
     co_return 1;

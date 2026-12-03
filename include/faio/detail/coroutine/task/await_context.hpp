@@ -33,7 +33,7 @@ decltype(auto) as_awaiter(A&& value) {
  * @tparam A 原生等待表达式转换得到的类型。
  */
 template <class A>
-using scoped_awaiter_storage_t =
+using ScopedAwaiterStorageT =
     std::conditional_t<std::is_lvalue_reference_v<A>
                            || (std::is_rvalue_reference_v<A>
                                && !std::is_constructible_v<std::remove_cvref_t<A>, A>),
@@ -41,39 +41,40 @@ using scoped_awaiter_storage_t =
                        std::remove_cvref_t<A>>;
 
 /** @brief 标识库内 task 的原生等待器；通用等待器仍恢复完整上下文。 */
-struct native_task_awaiter_tag {};
+struct native_task_awaiter_tag_t {};
 
 /**
  * @brief 给任意等待操作加一层任务上下文恢复适配，不引入堆分配。
  * inner 根据 scoped_awaiter_storage_t 持有值或借用原生等待器。借用只在完整表达式及原对象
  * 有效期内使用。
  */
-template <class A, class S = default_scheduler>
-struct scoped_awaiter {
-  A inner; /**< 实际等待协议对象，await_ready/await_suspend/await_resume 都转发给它。 */
-  const task_context*
-      context; /**< 借用所属 promise 的上下文；父帧在本次等待结束前始终存活且地址稳定。 不复制 stop_token，避免每个 co_await 增减停止状态的原子引用计数。 */
+template <class A, class S = DefaultScheduler>
+class ScopedAwaiter {
+ public:
+  A inner_; /**< 实际等待协议对象，await_ready/await_suspend/await_resume 都转发给它。 */
+  const task_context_t*
+      context_; /**< 借用所属 promise 的上下文；父帧在本次等待结束前始终存活且地址稳定。 不复制 stop_token，避免每个 co_await 增减停止状态的原子引用计数。 */
 
   /** @brief 挂起前检查：保持底层等待操作的立即完成判定。 */
-  decltype(auto) await_ready() { return inner.await_ready(); }
+  decltype(auto) await_ready() { return inner_.await_ready(); }
 
   /** @brief 挂起时：保持底层 await_suspend 的 bool/void/协程句柄返回语义。 */
   template <class H>
   decltype(auto) await_suspend(H h) {
-    if constexpr (std::is_base_of_v<native_task_awaiter_tag, std::remove_cvref_t<A>>) {
-      return inner.await_suspend_scoped(h);
+    if constexpr (std::is_base_of_v<native_task_awaiter_tag_t, std::remove_cvref_t<A>>) {
+      return inner_.await_suspend_scoped(h);
     } else {
-      return inner.await_suspend(h);
+      return inner_.await_suspend(h);
     }
   }
 
   /** @brief 恢复时：先重建本任务 TLS，再领取底层结果或让底层抛出异常。 */
   decltype(auto) await_resume() {
-    if constexpr (std::is_base_of_v<native_task_awaiter_tag, std::remove_cvref_t<A>>) {
-      return inner.await_resume_scoped(*context);
+    if constexpr (std::is_base_of_v<native_task_awaiter_tag_t, std::remove_cvref_t<A>>) {
+      return inner_.await_resume_scoped(*context_);
     } else {
-      restore_task_context(*context);
-      return inner.await_resume();
+      restore_task_context(*context_);
+      return inner_.await_resume();
     }
   }
 };

@@ -23,20 +23,20 @@
 
 namespace faio::net::detail {
 /**  @brief socket 的完整原生描述符类型，Windows 禁止缩窄为 POSIX int。 */
-using native_socket_type = io::detail::native_descriptor;
+using NativeSocketType = io::detail::NativeDescriptor;
 
 /**  @brief 获取最近 socket syscall 错误；Windows 明确使用 Winsock 错误域。 */
-inline auto socket_error() noexcept -> error {
+inline auto socket_error() noexcept -> Error {
   return make_error(errno);
 }
 
 /**  @brief 不依赖平台的 would-block 判断，同时识别显式用户 syscall 的 errno 错误。 */
-inline auto socket_would_block(const error& error) noexcept -> bool {
+inline auto socket_would_block(const Error& error) noexcept -> bool {
   return error.value() == EAGAIN || error.value() == EWOULDBLOCK;
 }
 
 /**  @brief socket 控制选项只转换字节指针，不改变两平台的原生值和长度语义。 */
-inline auto socket_setsockopt(native_socket_type descriptor,
+inline auto socket_setsockopt(NativeSocketType descriptor,
                               int level,
                               int option,
                               const void* value,
@@ -45,7 +45,7 @@ inline auto socket_setsockopt(native_socket_type descriptor,
 }
 
 /** @brief 调用原生 getsockopt 并保留平台参数约定。 */
-inline auto socket_getsockopt(native_socket_type descriptor,
+inline auto socket_getsockopt(NativeSocketType descriptor,
                               int level,
                               int option,
                               void* value,
@@ -57,7 +57,7 @@ inline auto socket_getsockopt(native_socket_type descriptor,
  *  @brief 查询 socket 地址族；Windows 未绑定 socket 不能用 getsockname 推断。
  * @details SO_PROTOCOL_INFOW 在未绑定阶段也可读取，保留 import、TTL 的配置约定。
  */
-inline auto socket_address_family(native_socket_type descriptor) noexcept -> expected<int> {
+inline auto socket_address_family(NativeSocketType descriptor) noexcept -> Expected<int> {
   sockaddr_storage address{};
   socklen_t length = sizeof(address);
   if (::getsockname(descriptor, reinterpret_cast<sockaddr*>(&address), &length) < 0)
@@ -66,7 +66,7 @@ inline auto socket_address_family(native_socket_type descriptor) noexcept -> exp
 }
 
 /**  @brief 显式同步 stream syscall；Windows 对较长范围只提交可表示的前缀，允许短 IO。 */
-inline auto socket_recv(native_socket_type descriptor,
+inline auto socket_recv(NativeSocketType descriptor,
                         void* buffer,
                         std::size_t length,
                         int flags) noexcept {
@@ -74,7 +74,7 @@ inline auto socket_recv(native_socket_type descriptor,
 }
 
 /** @brief 发送字节并应用平台的信号和标志处理。 */
-inline auto socket_send(native_socket_type descriptor,
+inline auto socket_send(NativeSocketType descriptor,
                         const void* buffer,
                         std::size_t length,
                         int flags) noexcept {
@@ -82,7 +82,7 @@ inline auto socket_send(native_socket_type descriptor,
 }
 
 /**  @brief 数据报不能拆分；超过 Windows int 长度直接报告消息过长。 */
-inline auto socket_sendto(native_socket_type descriptor,
+inline auto socket_sendto(NativeSocketType descriptor,
                           const void* buffer,
                           std::size_t length,
                           int flags,
@@ -92,26 +92,24 @@ inline auto socket_sendto(native_socket_type descriptor,
 }
 
 /** @brief 调用平台消息接收接口。 */
-inline auto socket_recvmsg(native_socket_type descriptor, msghdr* message, int flags) noexcept {
+inline auto socket_recvmsg(NativeSocketType descriptor, msghdr* message, int flags) noexcept {
   return ::recvmsg(descriptor, message, flags);
 }
 
 /** @brief 调用平台消息发送接口。 */
-inline auto socket_sendmsg(native_socket_type descriptor,
-                           const msghdr* message,
-                           int flags) noexcept {
+inline auto socket_sendmsg(NativeSocketType descriptor, const msghdr* message, int flags) noexcept {
   return ::sendmsg(descriptor, message, flags);
 }
 
 /** @brief 向多个缓冲区分散读取字节。 */
-inline auto socket_readv(native_socket_type descriptor,
+inline auto socket_readv(NativeSocketType descriptor,
                          const iovec* vectors,
                          std::size_t count) noexcept {
   return ::readv(descriptor, vectors, static_cast<int>(count));
 }
 
 /**  @brief close 始终只执行一次；Windows 与 POSIX 使用各自正确的关闭函数。 */
-inline void close_native_socket(native_socket_type descriptor) noexcept {
+inline void close_native_socket(NativeSocketType descriptor) noexcept {
   (void)::close(descriptor);
 }
 
@@ -149,30 +147,30 @@ inline constexpr int no_signal_flags = MSG_NOSIGNAL;
 inline constexpr int no_signal_flags = 0;
 #endif
 inline constexpr auto native_linger_limit = INT_MAX;
-using multicast_v4_option_value = unsigned char;
+using MulticastV4OptionValue = unsigned char;
 
 /** @brief 把原生 socket 错误码转换为 faio 错误。 */
-inline error socket_error_from_code(int value) noexcept {
+inline Error socket_error_from_code(int value) noexcept {
   return make_error(value);
 }
 
 /** @brief 判断原生 socket 错误是否表示系统调用被中断。 */
-inline bool socket_interrupted(const error& error) noexcept {
+inline bool socket_interrupted(const Error& error) noexcept {
   return error.value() == EINTR;
 }
 
 /** @brief 初始化平台的名称解析运行环境。 */
-inline expected<void> initialize_resolver() noexcept {
+inline Expected<void> initialize_resolver() noexcept {
   return {};
 }
 
 /** @brief 将名称解析错误转换为对应错误域。 */
-inline error resolver_error(int failure) noexcept {
-  return failure == EAI_SYSTEM ? socket_error() : ::faio::error{failure, 0, error_domain::RESOLVER};
+inline Error resolver_error(int failure) noexcept {
+  return failure == EAI_SYSTEM ? socket_error() : ::faio::Error{failure, 0, ErrorDomain::RESOLVER};
 }
 
 /** @brief 为导入的 socket 准备非阻塞及继承标志。 */
-inline expected<void> prepare_socket_descriptor(native_socket_type descriptor) noexcept {
+inline Expected<void> prepare_socket_descriptor(NativeSocketType descriptor) noexcept {
   const int status = ::fcntl(descriptor, F_GETFL, 0);
   if (status < 0 || ::fcntl(descriptor, F_SETFL, status | O_NONBLOCK) < 0)
     return std::unexpected{socket_error()};

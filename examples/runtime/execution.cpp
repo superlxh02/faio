@@ -24,7 +24,7 @@ int query_stock() {
  * @brief 模拟本身已经提供异步接口的价格查询。
  * @return 等待完成后得到单价。
  */
-faio::task<int> query_price() {
+faio::Task<int> query_price() {
   co_await faio::time::sleep(10ms);
   co_return 7;
 }
@@ -35,7 +35,7 @@ faio::task<int> query_price() {
  * @details spawn_blocking 把库存查询交给阻塞池，返回可等待的句柄。
  * 价格任务可以在库存查询期间推进，乘法只在两个结果都取得后执行。
  */
-faio::task<int> inventory_value() {
+faio::Task<int> inventory_value() {
   auto stock = faio::spawn_blocking(query_stock);
   const int price = co_await query_price();
   const int units = co_await stock;

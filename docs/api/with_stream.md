@@ -7,5 +7,5 @@
 | 接口 | 行为 |
 | --- | --- |
 | `with_stream(factory, body)` | 返回 body 的结果；生产者按需 emit，消费者逐项 next |
-| `stream_producer<T, S>::emit(value)` | 交付一项后等待下一次拉取许可，容量为一，不预取 |
-| `stream_reader<T, S>::next()` | 拉取下一项，返回 optional；生产正常结束时为 `nullopt` |
+| `StreamProducer<T, S>::emit(value)` | 交付一项后等待下一次拉取许可，容量为一，不预取 |
+| `StreamReader<T, S>::next()` | 拉取下一项，返回 optional；生产正常结束时为 `nullopt` |

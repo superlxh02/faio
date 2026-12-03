@@ -12,7 +12,7 @@
 
 namespace {
 /** @brief 持续处理一条连接，直到对端关闭或读写失败。 */
-faio::task<void> echo_connection(faio::net::unix::unix_stream stream) {
+faio::Task<void> echo_connection(faio::net::unix::UnixStream stream) {
   std::array<char, 4096> buffer{};
   for (;;) {
     const auto count = co_await stream.read(buffer);
@@ -31,8 +31,8 @@ faio::task<void> echo_connection(faio::net::unix::unix_stream stream) {
 }
 
 /** @brief 直接绑定字符串地址，并持续接纳客户端。 */
-faio::task<int> serve(std::string address) {
-  auto listener = faio::net::unix::unix_listener::bind(address);
+faio::Task<int> serve(std::string address) {
+  auto listener = faio::net::unix::UnixListener::bind(address);
   if (!listener) {
     faio::log::logger().error("绑定 {} 失败：{}", address, listener.error().message());
     co_return 1;

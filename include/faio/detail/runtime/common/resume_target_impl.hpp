@@ -11,9 +11,9 @@
 
 namespace faio::runtime::detail {
 /** @brief 预留后续恢复或提交所需容量。 */
-inline void resume_reservation::reserve(scheduler_ref scheduler,
-                                        ::faio::detail::task_scheduling_policy policy) {
-  if (slot || (!policy.no_stealing && !policy.binds_core()))
+inline void ResumeReservation::reserve(SchedulerRef scheduler,
+                                       ::faio::detail::TaskSchedulingPolicy policy) {
+  if (slot_ || (!policy.no_stealing_ && !policy.binds_core()))
     return;
   if (!scheduler)
     throw std::logic_error("没有可用的调度器");
@@ -21,37 +21,37 @@ inline void resume_reservation::reserve(scheduler_ref scheduler,
 }
 
 /** @brief 提交已准备的工作。 */
-inline void resume_reservation::submit(scheduler_ref scheduler,
-                                       ::faio::detail::task_scheduling_policy policy,
-                                       std::coroutine_handle<> handle,
-                                       ::faio::detail::resume_submission submission) const {
+inline void ResumeReservation::submit(SchedulerRef scheduler,
+                                      ::faio::detail::TaskSchedulingPolicy policy,
+                                      std::coroutine_handle<> handle,
+                                      ::faio::detail::ResumeSubmission submission) const {
   if (!scheduler)
     throw std::logic_error("没有可用的调度器");
   auto& target = *scheduler.native_handle();
-  if (slot) {
+  if (slot_) {
     /** @brief 被调用方先取得持有所有权的副本，再发布状态，以免等待器提前恢复。 */
     target.enqueue_reserved(handle, *this);
     return;
   }
   if (policy.binds_core()) {
-    target.enqueue_on(handle, policy.bound_worker);
+    target.enqueue_on(handle, policy.bound_worker_);
     return;
   }
-  if (policy.no_stealing) {
+  if (policy.no_stealing_) {
     target.enqueue_no_stealing(handle);
     return;
   }
   switch (submission) {
-    case ::faio::detail::resume_submission::NORMAL:
+    case ::faio::detail::ResumeSubmission::NORMAL:
       target.enqueue(handle);
       break;
-    case ::faio::detail::resume_submission::IO:
+    case ::faio::detail::ResumeSubmission::IO:
       target.enqueue_io(handle);
       break;
-    case ::faio::detail::resume_submission::YIELD:
+    case ::faio::detail::ResumeSubmission::YIELD:
       target.enqueue_yield(handle);
       break;
-    case ::faio::detail::resume_submission::COOPERATIVE_YIELD:
+    case ::faio::detail::ResumeSubmission::COOPERATIVE_YIELD:
       target.enqueue_cooperative_yield(handle);
       break;
   }

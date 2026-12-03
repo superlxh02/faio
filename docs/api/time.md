@@ -14,6 +14,6 @@
 | | `interval_at(start, period)` | 首次 tick 在 `start + period` |
 | | `timer.tick()` | 等待下一次周期触发 |
 | | `period()` / `reset()` / `reset_immediately()` / `reset_after()` / `reset_at()` | 查询周期并重置下一次触发 |
-| | `set_missed_tick_behavior()` | `Burst` 补发、`Delay` 从当前时间延后、`Skip` 跳到下一自然周期；默认 `Burst` |
+| | `set_missed_tick_behavior()` | `BURST` 补发、`DELAY` 从当前时间延后、`SKIP` 跳到下一自然周期；默认 `BURST` |
 | I/O 截止 | `timeout(operation, milliseconds)` | 为受支持的 I/O 等待器设置相对截止时间 |
 | | `timeout_at(operation, time_point)` | 设置绝对截止时间 |

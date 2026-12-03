@@ -17,38 +17,38 @@
 
 namespace faio {
 /** @brief 截止组合的互斥终态，分别记录工作和触发器的错误。 */
-enum class deadline_status { VALUE, WORK_ERROR, TRIGGER_ERROR, DEADLINE, STOPPED };
+enum class DeadlineStatus { VALUE, WORK_ERROR, TRIGGER_ERROR, DEADLINE, STOPPED };
 
 namespace detail {
 template <class T>
-struct deadline_race;
+class DeadlineRace;
 }
 
 /** @brief 拥有截止组合的唯一结果消费权。 */
 template <class T>
-class [[nodiscard]] deadline_outcome {
+class [[nodiscard]] DeadlineOutcome {
  public:
-  deadline_outcome(deadline_outcome&&) noexcept = default;
+  DeadlineOutcome(DeadlineOutcome&&) noexcept = default;
 
-  deadline_outcome(const deadline_outcome&) = delete;
-  deadline_outcome& operator=(const deadline_outcome&) = delete;
-  deadline_outcome& operator=(deadline_outcome&&) = delete;
+  DeadlineOutcome(const DeadlineOutcome&) = delete;
+  DeadlineOutcome& operator=(const DeadlineOutcome&) = delete;
+  DeadlineOutcome& operator=(DeadlineOutcome&&) = delete;
 
   /** @brief 根据胜出分支及其实际终态查询结果，领取值后仍可查询。 */
-  deadline_status status() const noexcept {
+  DeadlineStatus status() const noexcept {
     if (const auto* work = std::get_if<0>(&winner_)) {
-      if (work->status() == task_outcome_status::VALUE)
-        return deadline_status::VALUE;
-      if (work->status() == task_outcome_status::ERROR_VALUE)
-        return deadline_status::WORK_ERROR;
+      if (work->status() == TaskOutcomeStatus::VALUE)
+        return DeadlineStatus::VALUE;
+      if (work->status() == TaskOutcomeStatus::ERROR_VALUE)
+        return DeadlineStatus::WORK_ERROR;
     } else {
       const auto& trigger = std::get<1>(winner_);
-      if (trigger.status() == task_outcome_status::VALUE)
-        return deadline_status::DEADLINE;
-      if (trigger.status() == task_outcome_status::ERROR_VALUE)
-        return deadline_status::TRIGGER_ERROR;
+      if (trigger.status() == TaskOutcomeStatus::VALUE)
+        return DeadlineStatus::DEADLINE;
+      if (trigger.status() == TaskOutcomeStatus::ERROR_VALUE)
+        return DeadlineStatus::TRIGGER_ERROR;
     }
-    return deadline_status::STOPPED;
+    return DeadlineStatus::STOPPED;
   }
 
   /** @brief 返回错误或停止关联的异常，工作成功或截止时为空。 */
@@ -65,41 +65,42 @@ class [[nodiscard]] deadline_outcome {
   }
 
  private:
-  friend struct detail::deadline_race<T>;
+  friend class detail::DeadlineRace<T>;
 
   template <std::size_t I, class U>
-  explicit deadline_outcome(std::in_place_index_t<I> index, task_outcome<U>&& outcome) noexcept
+  explicit DeadlineOutcome(std::in_place_index_t<I> index, TaskOutcome<U>&& outcome) noexcept
       : winner_(index, std::move(outcome)) {}
 
-  std::variant<task_outcome<T>, task_outcome<void>> winner_;
+  std::variant<TaskOutcome<T>, TaskOutcome<void>> winner_;
 };
 
 namespace detail {
-enum class deadline_branch_id { NONE, WORK, TRIGGER };
+enum class DeadlineBranchId { NONE, WORK, TRIGGER };
 
 /** @brief 两条分支使用独立输出槽，排空后由调用方领取胜出结果。 */
 template <class T>
-struct deadline_race {
-  std::stop_source stop;
-  std::atomic<deadline_branch_id> winner{deadline_branch_id::NONE};
-  std::optional<task_outcome<T>> work;
-  std::optional<task_outcome<void>> trigger;
+class DeadlineRace {
+ public:
+  std::stop_source stop_;
+  std::atomic<DeadlineBranchId> winner_{DeadlineBranchId::NONE};
+  std::optional<TaskOutcome<T>> work_;
+  std::optional<TaskOutcome<void>> trigger_;
 
   /** @brief 终态构造完成后竞争胜出权，仅胜出分支请求同组停止。 */
-  void publish(deadline_branch_id branch) noexcept {
-    auto expected = deadline_branch_id::NONE;
-    if (winner.compare_exchange_strong(expected, branch, std::memory_order_acq_rel))
-      stop.request_stop();
+  void publish(DeadlineBranchId branch) noexcept {
+    auto expected = DeadlineBranchId::NONE;
+    if (winner_.compare_exchange_strong(expected, branch, std::memory_order_acq_rel))
+      stop_.request_stop();
   }
 
   /** @brief 只在两个分支均已退出后移动胜出槽。 */
-  deadline_outcome<T> take_winner() {
-    switch (winner.load(std::memory_order_acquire)) {
-      case deadline_branch_id::WORK:
-        return deadline_outcome<T>{std::in_place_index<0>, std::move(*work)};
-      case deadline_branch_id::TRIGGER:
-        return deadline_outcome<T>{std::in_place_index<1>, std::move(*trigger)};
-      case deadline_branch_id::NONE:
+  DeadlineOutcome<T> take_winner() {
+    switch (winner_.load(std::memory_order_acquire)) {
+      case DeadlineBranchId::WORK:
+        return DeadlineOutcome<T>{std::in_place_index<0>, std::move(*work_)};
+      case DeadlineBranchId::TRIGGER:
+        return DeadlineOutcome<T>{std::in_place_index<1>, std::move(*trigger_)};
+      case DeadlineBranchId::NONE:
         throw std::logic_error("截止组合结束时没有已发布的分支终态");
     }
     std::terminate();
@@ -108,15 +109,15 @@ struct deadline_race {
 
 /** @brief 观察并发布任务的实际终态；连接停止源或取得值时发生的失败记为当前分支的错误。 */
 template <class U, class S, class T>
-task<void, S> run_deadline_branch(task<U, S> work,
-                                  std::optional<task_outcome<U>>& outcome,
-                                  deadline_race<T>& race,
-                                  deadline_branch_id branch) {
+Task<void, S> run_deadline_branch(Task<U, S> work,
+                                  std::optional<TaskOutcome<U>>& outcome,
+                                  DeadlineRace<T>& race,
+                                  DeadlineBranchId branch) {
   try {
-    outcome.emplace(co_await with_stop_token_awaiter<U, S, true>{
-        {std::move(work).operator co_await()}, race.stop.get_token()});
+    outcome.emplace(co_await WithStopTokenAwaiter<U, S, true>{{std::move(work).operator co_await()},
+                                                              race.stop_.get_token()});
   } catch (...) {
-    outcome.emplace(task_outcome<U>::from_error(std::current_exception()));
+    outcome.emplace(TaskOutcome<U>::from_error(std::current_exception()));
   }
   race.publish(branch);
 }
@@ -132,24 +133,24 @@ task<void, S> run_deadline_branch(task<U, S> work,
  * @details 建立任务组或接纳分支失败时，排空已接纳工作后传播原异常。
  */
 template <class T, class S>
-task<deadline_outcome<T>, S> complete_before(task<T, S> work, task<void, S> trigger) {
-  detail::deadline_race<T> race;
+Task<DeadlineOutcome<T>, S> complete_before(Task<T, S> work, Task<void, S> trigger) {
+  detail::DeadlineRace<T> race;
   auto summary = co_await task_group<S>(
-      group_options{group_error_policy::COLLECT_ALL},
+      group_options_t{GroupErrorPolicy::COLLECT_ALL},
       [&race, work = std::move(work), trigger = std::move(trigger)](
-          basic_task_group_context<S>& group) mutable -> task<void, S> {
+          BasicTaskGroupContext<S>& group) mutable -> Task<void, S> {
         try {
           (void)group.spawn_observed(detail::run_deadline_branch(
-              std::move(work), race.work, race, detail::deadline_branch_id::WORK));
+              std::move(work), race.work_, race, detail::DeadlineBranchId::WORK));
           (void)group.spawn_observed(detail::run_deadline_branch(
-              std::move(trigger), race.trigger, race, detail::deadline_branch_id::TRIGGER));
+              std::move(trigger), race.trigger_, race, detail::DeadlineBranchId::TRIGGER));
         } catch (...) {
-          race.stop.request_stop();
+          race.stop_.request_stop();
           throw;
         }
         co_return;
       });
-  summary.body.value_or_throw();
+  summary.body_.value_or_throw();
   co_return race.take_winner();
 }
 }  // namespace faio

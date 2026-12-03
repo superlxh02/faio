@@ -10,15 +10,15 @@
 
 namespace faio::detail {
 /** @brief 尝试发布任务终止状态。 */
-inline void task_completion_service::try_terminal() noexcept {
-  if (!terminal_node_ || !body_done.load(std::memory_order_acquire)
-      || !tracker_zero.load(std::memory_order_acquire)
-      || publishers.load(std::memory_order_acquire) != 0)
+inline void TaskCompletionService::try_terminal() noexcept {
+  if (!terminal_node_ || !body_done_.load(std::memory_order_acquire)
+      || !tracker_zero_.load(std::memory_order_acquire)
+      || publishers_.load(std::memory_order_acquire) != 0)
     return;
-  if (terminal_queued.exchange(true, std::memory_order_acq_rel))
+  if (terminal_queued_.exchange(true, std::memory_order_acq_rel))
     return;
-  terminal_keepalive = shared_from_this();
-  root->host().publish(*terminal_node_);
+  terminal_keepalive_ = shared_from_this();
+  root_->host().publish(*terminal_node_);
 }
 }  // namespace faio::detail
 

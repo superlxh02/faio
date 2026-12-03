@@ -43,16 +43,47 @@ def setup():
     run("mdbook", "--version")
 
 
+CPP_KEYWORDS = (
+    "using|namespace|const|constexpr|static|struct|class|enum|template|typename|"
+    "while|for|if|else|switch|case|break|continue|return|true|false|nullptr|"
+    "new|delete|noexcept|override|final|inline|operator|this|try|catch|throw|import|export|module"
+)
+CPP_TYPES = (
+    "int|long|short|char|bool|void|auto|float|double|unsigned|signed|size_t|"
+    "uint8_t|uint16_t|uint32_t|uint64_t|int8_t|int16_t|int32_t|int64_t"
+)
+CPP_TOKEN = re.compile(
+    r"""(?P<comment>//[^\n]*)
+    |(?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')
+    |(?P<include>(?<=\#include)[ \t]*<[^>\n]+>)
+    |(?P<preproc>\#[ \t]*[a-z_]+)
+    |(?P<async>\bco_(?:await|return|yield)\b)
+    |(?P<keyword>\b(?:%s)\b)
+    |(?P<type>\b(?:%s)\b)
+    |(?P<number>\b\d[\d']*(?:\.\d+)?(?:ms|us|ns|s|min|h|u|ul|ull|l|f)?\b)
+    |(?P<namespace>\b[A-Za-z_]\w*(?=\s*::))
+    |(?P<type2>\b[A-Z]\w*(?=\s*<))
+    |(?P<function>\b[A-Za-z_]\w*(?=\s*(?:<[^<>;()]*>)?\())
+    """ % (CPP_KEYWORDS, CPP_TYPES),
+    re.X,
+)
+
+
 def highlight_cpp(source):
-    pattern = r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|\b(?:co_await|co_return|int|auto|const|using|namespace|void|while|if|return|true|false)\b|\b\d+(?:ms)?\b|#include)'
-    tokens = re.split(pattern, source)
+    """Tokenise C++ into spans. Text content is unchanged; only classes are added."""
     rendered = []
-    for index, token in enumerate(tokens):
-        if index % 2:
-            kind = "comment" if token.startswith("//") else "string" if token[0] in "\"'" else "number" if token[0].isdigit() else "keyword"
-            rendered.append(f'<span class="{kind}">{escape(token)}</span>')
-        else:
-            rendered.append(escape(token))
+    last = 0
+    for match in CPP_TOKEN.finditer(source):
+        rendered.append(escape(source[last:match.start()]))
+        kind = match.lastgroup
+        text = match.group()
+        if kind == "include":
+            rendered.append(escape(text[: len(text) - len(text.lstrip())]))
+            text = text.lstrip()
+        kind = {"type2": "type", "async": "keyword async"}.get(kind, kind)
+        rendered.append(f'<span class="{kind}">{escape(text)}</span>')
+        last = match.end()
+    rendered.append(escape(source[last:]))
     return '<pre><code>' + "".join(rendered) + '</code></pre>'
 
 

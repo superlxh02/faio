@@ -20,13 +20,13 @@ namespace faio::runtime::detail {
  * @details 将两个共享原子变量成对对齐；当目标平台的原子变量为 8 字节时，两者合计 16 字节，避免跨越 64 字节缓存行，
  *          不为整条缓存行增加填充，不改变计数协议或内存序。
  */
-class alignas(2 * sizeof(std::atomic<std::size_t>)) worker_counters {
+class alignas(2 * sizeof(std::atomic<std::size_t>)) WorkerCounters {
  public:
   /** @brief 构造工作与搜索线程计数器。 */
-  explicit worker_counters() = default;
+  explicit WorkerCounters() = default;
 
   /** @brief 构造工作与搜索线程计数器。 */
-  explicit worker_counters(std::size_t num_workers) : working_(num_workers) {}
+  explicit WorkerCounters(std::size_t num_workers) : working_(num_workers) {}
 
   /** @brief 获取当前搜索线程数 */
   [[nodiscard]]
@@ -90,10 +90,10 @@ class alignas(2 * sizeof(std::atomic<std::size_t>)) worker_counters {
  * @brief 协调工作、搜索与休眠状态的调度状态机。
  * 维护休眠线程集合，并限制搜索线程数量以实现负载均衡。
  */
-class scheduler_state_machine {
+class SchedulerStateMachine {
  public:
   /** @brief 构造运行时调度状态机。 */
-  explicit scheduler_state_machine(std::size_t num_workers)
+  explicit SchedulerStateMachine(std::size_t num_workers)
       : counters_(num_workers), num_workers_(num_workers) {
     sleepers_.reserve(num_workers);
   }
@@ -197,7 +197,7 @@ class scheduler_state_machine {
   }
 
  private:
-  worker_counters counters_{};          /**< 线程计数器 */
+  WorkerCounters counters_{};           /**< 线程计数器 */
   std::size_t num_workers_;             /**< 线程池大小 */
   std::vector<std::size_t> sleepers_{}; /**< 休眠线程列表 */
   mutable std::mutex mutex_{};          /**< 保护休眠列表的互斥锁 */

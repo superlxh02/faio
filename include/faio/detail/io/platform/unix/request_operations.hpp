@@ -1,9 +1,10 @@
 /**
  * @file faio/detail/io/platform/unix/request_operations.hpp
- * @brief 统一请求系统调用实现。
+ * @brief 具体操作的系统调用实现。
  */
 #pragma once
 #include "faio/detail/io/core/request_rules.hpp"
+#include "faio/detail/io/protocol/typed_request.hpp"
 #include "faio/detail/io/core/resource_state.hpp"
 #include <cerrno>
 #include <limits>
@@ -48,11 +49,6 @@ inline bool prepare_borrowed_descriptor(int fd) {
   return regular;
 }
 
-/** @brief 关闭拥有的原生描述符。 */
-inline int close_descriptor(int fd) noexcept {
-  return ::close(fd);
-}
-
 /** @brief 请求安全写半关闭，保持读方向独立，不产生额外的读 EOF。 */
 inline void shutdown_write(int fd) noexcept {
   (void)::shutdown(fd, SHUT_WR);
@@ -93,25 +89,6 @@ inline int query_socket_family(int fd) noexcept {
   return family;
 }
 
-/** @brief 根据请求种类及资源属性判定是否需要文件执行路径。 */
-inline bool is_file_request(const io_request& req) noexcept {
-  return req.kind == operation_kind::OPEN || req.kind == operation_kind::OPEN2
-         || req.kind == operation_kind::FSYNC
-         || ((req.kind == operation_kind::READ || req.kind == operation_kind::WRITE
-              || req.kind == operation_kind::READV || req.kind == operation_kind::WRITEV)
-             && req.resource && req.resource->regular_file);
-}
-
-/** @brief 检查原生关闭是否可能阻塞，决定是否交给隔离清理服务。 */
-inline bool needs_deferred_close(const resource_state& resource, int fd) noexcept {
-  if (resource.regular_file)
-    return true;
-  ::linger option{};
-  socklen_t length = sizeof(option);
-  return ::getsockopt(fd, SOL_SOCKET, SO_LINGER, &option, &length) == 0 && option.l_onoff
-         && option.l_linger > 0;
-}
-
 /** @brief 向管道写入并处理 SIGPIPE。 */
 template <class F>
 inline ssize_t pipe_write(F&& call) noexcept {
@@ -139,260 +116,241 @@ inline ssize_t pipe_write(F&& call) noexcept {
   return result;
 }
 
-/** @brief 执行统一 RECV 或 SEND 非阻塞系统调用并立即捕获错误。 */
-template <class Request>
-inline std::int64_t perform_socket_scalar(Request& request) noexcept {
-  if (request.kind != operation_kind::RECV && request.kind != operation_kind::SEND)
-    return -EINVAL;
-  if (request.empty_success && request.length == 0)
-    return request.fd >= 0 ? 0 : -EBADF;
+/** @brief 具体 RECV 或 SEND 只实例化对应的缓冲区方向。 */
+template <OperationKind Kind>
+inline std::int64_t perform_socket_scalar(TypedRequest<Kind>& request) noexcept {
+  static_assert(Kind == OperationKind::RECV || Kind == OperationKind::SEND);
   ssize_t result;
   do {
-    if (request.kind == operation_kind::RECV) {
-      result = ::recv(request.fd, request.buffer, request.length, request.flags);
-    } else {
-      result = ::send(request.fd,
-                      request.const_buffer,
-                      request.length,
-                      request.flags
+    if constexpr (Kind == OperationKind::RECV)
+      result = ::recv(request.fd_, request.buffer_, request.length_, request.flags_);
+    else
+      result = ::send(request.fd_,
+                      request.const_buffer_,
+                      request.length_,
+                      request.flags_
 #ifdef MSG_NOSIGNAL
                           | MSG_NOSIGNAL
 #endif
       );
-    }
   } while (result < 0 && errno == EINTR);
   return result >= 0 ? result : -errno;
 }
 
-/** @brief 按统一请求种类执行真实系统调用，保留短读写进度与原生错误。 */
-inline std::int64_t perform(io_request& r, bool& connecting) noexcept {
-  if ((r.kind == operation_kind::READ || r.kind == operation_kind::WRITE
-       || r.kind == operation_kind::READV || r.kind == operation_kind::WRITEV)
-      && r.offset != UINT64_MAX && r.resource && r.resource->regular_file
-      && r.offset > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()))
-    return -EINVAL;
-  if (empty_stream_request(r))
-    return r.fd >= 0 ? 0 : -EBADF;
+/** @brief 具体操作直接执行对应系统调用。 */
+template <OperationKind Kind>
+inline std::int64_t perform(TypedRequest<Kind>& r,
+                            bool& connecting,
+                            const ResourceState* resource = nullptr) noexcept {
+  if constexpr (Kind == OperationKind::READ || Kind == OperationKind::WRITE
+                || Kind == OperationKind::READV || Kind == OperationKind::WRITEV)
+    if (r.offset_ != UINT64_MAX && resource && resource->regular_file_
+        && r.offset_ > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()))
+      return -EINVAL;
 
   ssize_t result = -1;
   do {
-    switch (r.kind) {
-      case operation_kind::RECV:
-      case operation_kind::SEND:
-        return perform_socket_scalar(r);
-      case operation_kind::RECVFROM:
-        result = ::recvfrom(
-            r.fd, r.buffer, r.length, r.flags, r.output_address, r.output_address_length);
-        break;
-      case operation_kind::SENDTO:
-        result = ::sendto(r.fd,
-                          r.const_buffer,
-                          r.length,
-                          r.flags
+    if constexpr (Kind == OperationKind::RECV || Kind == OperationKind::SEND) {
+      return perform_socket_scalar(r);
+    } else if constexpr (Kind == OperationKind::RECVFROM) {
+      result = ::recvfrom(
+          r.fd_, r.buffer_, r.length_, r.flags_, r.output_address_, r.output_address_length_);
+    } else if constexpr (Kind == OperationKind::SENDTO) {
+      result = ::sendto(r.fd_,
+                        r.const_buffer_,
+                        r.length_,
+                        r.flags_
 #ifdef MSG_NOSIGNAL
-                              | MSG_NOSIGNAL
+                            | MSG_NOSIGNAL
 #endif
-                          ,
-                          reinterpret_cast<const sockaddr*>(&r.address),
-                          r.address_length);
-        break;
-      case operation_kind::RECVMSG:
-
-        result = ::recvmsg(r.fd, r.output_message, r.flags);
-        break;
-      case operation_kind::SENDMSG:
-
-        result = ::sendmsg(r.fd,
-                           &r.message,
-                           r.flags
+                        ,
+                        reinterpret_cast<const sockaddr*>(&r.address_),
+                        r.address_length_);
+    } else if constexpr (Kind == OperationKind::RECVMSG) {
+      result = ::recvmsg(r.fd_, r.output_message_, r.flags_);
+    } else if constexpr (Kind == OperationKind::SENDMSG) {
+      result = ::sendmsg(r.fd_,
+                         &r.message_,
+                         r.flags_
 #ifdef MSG_NOSIGNAL
-                               | MSG_NOSIGNAL
+                             | MSG_NOSIGNAL
 #endif
-        );
-        break;
-      case operation_kind::READ:
-
-        result = (r.offset == UINT64_MAX || (r.resource && !r.resource->regular_file))
-                     ? ::read(r.fd, r.buffer, r.length)
-                     : ::pread(r.fd, r.buffer, r.length, static_cast<off_t>(r.offset));
-        break;
-      case operation_kind::WRITE:
-        result = (r.offset == UINT64_MAX || (r.resource && !r.resource->regular_file))
-                     ? (r.resource && !r.resource->regular_file
-                            ? pipe_write([&] { return ::write(r.fd, r.const_buffer, r.length); })
-                            : ::write(r.fd, r.const_buffer, r.length))
-                     : ::pwrite(r.fd, r.const_buffer, r.length, static_cast<off_t>(r.offset));
-        break;
-      case operation_kind::READV:
-        if (r.flags) {
+      );
+    } else if constexpr (Kind == OperationKind::READ) {
+      result = (r.offset_ == UINT64_MAX || (resource && !resource->regular_file_))
+                   ? ::read(r.fd_, r.buffer_, r.length_)
+                   : ::pread(r.fd_, r.buffer_, r.length_, static_cast<off_t>(r.offset_));
+    } else if constexpr (Kind == OperationKind::WRITE) {
+      result = (r.offset_ == UINT64_MAX || (resource && !resource->regular_file_))
+                   ? (resource && !resource->regular_file_
+                          ? pipe_write([&] { return ::write(r.fd_, r.const_buffer_, r.length_); })
+                          : ::write(r.fd_, r.const_buffer_, r.length_))
+                   : ::pwrite(r.fd_, r.const_buffer_, r.length_, static_cast<off_t>(r.offset_));
+    } else if constexpr (Kind == OperationKind::READV) {
+      if (r.flags_) {
 #if defined(__linux__) && defined(__GLIBC__)
-          const auto offset = r.offset == UINT64_MAX || (r.resource && !r.resource->regular_file)
-                                  ? off_t{-1}
-                                  : static_cast<off_t>(r.offset);
-          result = ::preadv2(
-              r.fd, r.vectors.data(), static_cast<int>(r.vectors.size()), offset, r.flags);
-          break;
-#else
-          return -ENOTSUP;
-#endif
-        }
-        result = (r.offset == UINT64_MAX || (r.resource && !r.resource->regular_file))
-                     ? ::readv(r.fd, r.vectors.data(), static_cast<int>(r.vectors.size()))
-                     : ::preadv(r.fd,
-                                r.vectors.data(),
-                                static_cast<int>(r.vectors.size()),
-                                static_cast<off_t>(r.offset));
+        const auto offset = r.offset_ == UINT64_MAX || (resource && !resource->regular_file_)
+                                ? off_t{-1}
+                                : static_cast<off_t>(r.offset_);
+        result = ::preadv2(
+            r.fd_, r.vectors_.data(), static_cast<int>(r.vectors_.size()), offset, r.flags_);
         break;
-      case operation_kind::WRITEV:
-        if (r.flags) {
-#if defined(__linux__) && defined(__GLIBC__)
-          const auto offset = r.offset == UINT64_MAX || (r.resource && !r.resource->regular_file)
-                                  ? off_t{-1}
-                                  : static_cast<off_t>(r.offset);
-          if (r.resource && !r.resource->regular_file)
-            result = pipe_write([&] {
-              return ::pwritev2(
-                  r.fd, r.vectors.data(), static_cast<int>(r.vectors.size()), offset, r.flags);
-            });
-          else
-            result = ::pwritev2(
-                r.fd, r.vectors.data(), static_cast<int>(r.vectors.size()), offset, r.flags);
-          break;
-#else
-          return -ENOTSUP;
-#endif
-        }
-        result = (r.offset == UINT64_MAX || (r.resource && !r.resource->regular_file))
-                     ? (r.resource && !r.resource->regular_file
-                            ? pipe_write([&] {
-                                return ::writev(
-                                    r.fd, r.vectors.data(), static_cast<int>(r.vectors.size()));
-                              })
-                            : ::writev(r.fd, r.vectors.data(), static_cast<int>(r.vectors.size())))
-                     : ::pwritev(r.fd,
-                                 r.vectors.data(),
-                                 static_cast<int>(r.vectors.size()),
-                                 static_cast<off_t>(r.offset));
-        break;
-      case operation_kind::CONNECT:
-
-        if (!connecting) {
-          result = ::connect(r.fd, reinterpret_cast<const sockaddr*>(&r.address), r.address_length);
-          if (result < 0 && errno == EINPROGRESS) {
-            connecting = true;
-            return -EAGAIN;
-          }
-        } else {
-          int error{};
-          socklen_t size = sizeof(error);
-          if (::getsockopt(r.fd, SOL_SOCKET, SO_ERROR, &error, &size) < 0)
-            return -errno;
-          if (error)
-            return -error;
-          sockaddr_storage peer{};
-          socklen_t peer_length = sizeof(peer);
-          if (::getpeername(r.fd, reinterpret_cast<sockaddr*>(&peer), &peer_length) < 0)
-            return errno == ENOTCONN ? -EAGAIN : -errno;
-          result = 0;
-        }
-        break;
-      case operation_kind::ACCEPT:
-
-#if defined(__linux__)
-        result = ::accept4(r.fd,
-                           r.output_address,
-                           r.output_address_length,
-                           r.flags | SOCK_NONBLOCK | SOCK_CLOEXEC);
-#else
-        if (r.flags)
-          return -ENOTSUP;
-
-        result = ::accept(r.fd, r.output_address, r.output_address_length);
-        if (result >= 0) {
-          const int fd = static_cast<int>(result);
-          const int flags = ::fcntl(fd, F_GETFL, 0);
-          if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0
-              || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
-            const int error = errno;
-            (void)::close(fd);
-            return -error;
-          }
-#ifdef SO_NOSIGPIPE
-          const int enabled = 1;
-          (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
-#endif
-        }
-#endif
-        break;
-      case operation_kind::OPEN:
-
-        result =
-            ::openat(r.fd, r.path.c_str(), r.flags | O_CLOEXEC, static_cast<mode_t>(r.argument));
-        break;
-      case operation_kind::OPEN2:
-#if defined(__linux__) && defined(SYS_openat2)
-      {
-        const open_how how{r.extension_flags | O_CLOEXEC, r.extension_mode, r.extension_resolve};
-        result = ::syscall(SYS_openat2, r.fd, r.path.c_str(), &how, sizeof(how));
-      } break;
 #else
         return -ENOTSUP;
 #endif
-      case operation_kind::FSYNC:
-        if (r.flags & ~1)
-          return -EINVAL;
-#if defined(__linux__)
-        result = r.flags ? ::fdatasync(r.fd) : ::fsync(r.fd);
+      }
+      result = (r.offset_ == UINT64_MAX || (resource && !resource->regular_file_))
+                   ? ::readv(r.fd_, r.vectors_.data(), static_cast<int>(r.vectors_.size()))
+                   : ::preadv(r.fd_,
+                              r.vectors_.data(),
+                              static_cast<int>(r.vectors_.size()),
+                              static_cast<off_t>(r.offset_));
+    } else if constexpr (Kind == OperationKind::WRITEV) {
+      if (r.flags_) {
+#if defined(__linux__) && defined(__GLIBC__)
+        const auto offset = r.offset_ == UINT64_MAX || (resource && !resource->regular_file_)
+                                ? off_t{-1}
+                                : static_cast<off_t>(r.offset_);
+        if (resource && !resource->regular_file_)
+          result = pipe_write([&] {
+            return ::pwritev2(
+                r.fd_, r.vectors_.data(), static_cast<int>(r.vectors_.size()), offset, r.flags_);
+          });
+        else
+          result = ::pwritev2(
+              r.fd_, r.vectors_.data(), static_cast<int>(r.vectors_.size()), offset, r.flags_);
+        break;
 #else
-        result = ::fsync(r.fd);
+        return -ENOTSUP;
 #endif
-        break;
-      case operation_kind::SHUTDOWN:
-        result = ::shutdown(r.fd, r.argument);
-        break;
-      case operation_kind::SOCKET:
-        if (r.flags)
-          return -ENOTSUP;
+      }
+      result = (r.offset_ == UINT64_MAX || (resource && !resource->regular_file_))
+                   ? (resource && !resource->regular_file_
+                          ? pipe_write([&] {
+                              return ::writev(
+                                  r.fd_, r.vectors_.data(), static_cast<int>(r.vectors_.size()));
+                            })
+                          : ::writev(r.fd_, r.vectors_.data(), static_cast<int>(r.vectors_.size())))
+                   : ::pwritev(r.fd_,
+                               r.vectors_.data(),
+                               static_cast<int>(r.vectors_.size()),
+                               static_cast<off_t>(r.offset_));
+    } else if constexpr (Kind == OperationKind::CONNECT) {
+      if (!connecting) {
+        result =
+            ::connect(r.fd_, reinterpret_cast<const sockaddr*>(&r.address_), r.address_length_);
+        if (result < 0 && errno == EINPROGRESS) {
+          connecting = true;
+          return -EAGAIN;
+        }
+      } else {
+        int error{};
+        socklen_t size = sizeof(error);
+        if (::getsockopt(r.fd_, SOL_SOCKET, SO_ERROR, &error, &size) < 0)
+          return -errno;
+        if (error)
+          return -error;
+        sockaddr_storage peer{};
+        socklen_t peer_length = sizeof(peer);
+        if (::getpeername(r.fd_, reinterpret_cast<sockaddr*>(&peer), &peer_length) < 0)
+          return errno == ENOTCONN ? -EAGAIN : -errno;
+        result = 0;
+      }
+    } else if constexpr (Kind == OperationKind::ACCEPT) {
+#if defined(__linux__)
+      result = ::accept4(r.fd_,
+                         r.output_address_,
+                         r.output_address_length_,
+                         r.flags_ | SOCK_NONBLOCK | SOCK_CLOEXEC);
+#else
+      if (r.flags_)
+        return -ENOTSUP;
+
+      result = ::accept(r.fd_, r.output_address_, r.output_address_length_);
+      if (result >= 0) {
+        const int fd = static_cast<int>(result);
+        const int flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0
+            || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+          const int error = errno;
+          (void)::close(fd);
+          return -error;
+        }
+#ifdef SO_NOSIGPIPE
+        const int enabled = 1;
+        (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+#endif
+      }
+#endif
+    } else if constexpr (Kind == OperationKind::OPEN) {
+      result =
+          ::openat(r.fd_, r.path_.c_str(), r.flags_ | O_CLOEXEC, static_cast<mode_t>(r.argument_));
+    } else if constexpr (Kind == OperationKind::OPEN2) {
+#if defined(__linux__) && defined(SYS_openat2)
+      {
+        const open_how how{r.extension_flags_ | O_CLOEXEC, r.extension_mode_, r.extension_resolve_};
+        result = ::syscall(SYS_openat2, r.fd_, r.path_.c_str(), &how, sizeof(how));
+      }
+      break;
+#else
+      return -ENOTSUP;
+#endif
+    } else if constexpr (Kind == OperationKind::FSYNC) {
+      if (r.flags_ & ~1)
+        return -EINVAL;
+#if defined(__linux__)
+      result = r.flags_ ? ::fdatasync(r.fd_) : ::fsync(r.fd_);
+#else
+      result = ::fsync(r.fd_);
+#endif
+    } else if constexpr (Kind == OperationKind::CLOSE) {
+      result = ::close(r.fd_);
+    } else if constexpr (Kind == OperationKind::SHUTDOWN) {
+      result = ::shutdown(r.fd_, r.argument_);
+    } else if constexpr (Kind == OperationKind::SOCKET) {
+      if (r.flags_)
+        return -ENOTSUP;
 
 #if defined(__linux__)
-        result = ::socket(r.argument, r.argument2 | SOCK_NONBLOCK | SOCK_CLOEXEC, r.argument3);
+      result = ::socket(r.argument_, r.argument2_ | SOCK_NONBLOCK | SOCK_CLOEXEC, r.argument3_);
 #else
-        result = ::socket(r.argument, r.argument2, r.argument3);
-        if (result >= 0) {
-          const int fd = static_cast<int>(result);
-          if (::fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
-            const int error = errno;
-            (void)::close(fd);
-            return -error;
-          }
+      result = ::socket(r.argument_, r.argument2_, r.argument3_);
+      if (result >= 0) {
+        const int fd = static_cast<int>(result);
+        if (::fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+          const int error = errno;
+          (void)::close(fd);
+          return -error;
         }
+      }
 #endif
-        break;
-      case operation_kind::GETSOCKOPT: {
-        auto size = static_cast<socklen_t>(r.length);
-        result = ::getsockopt(r.fd, r.argument, r.argument2, r.buffer, &size);
+    } else if constexpr (Kind == OperationKind::GETSOCKOPT) {
+      {
+        auto size = static_cast<socklen_t>(r.length_);
+        result = ::getsockopt(r.fd_, r.argument_, r.argument2_, r.buffer_, &size);
         if (!result)
           result = size;
         break;
       }
-      case operation_kind::SETSOCKOPT:
-        result = ::setsockopt(
-            r.fd, r.argument, r.argument2, r.const_buffer, static_cast<socklen_t>(r.length));
-        break;
-      case operation_kind::SOCKET_INQ: {
+    } else if constexpr (Kind == OperationKind::SETSOCKOPT) {
+      result = ::setsockopt(
+          r.fd_, r.argument_, r.argument2_, r.const_buffer_, static_cast<socklen_t>(r.length_));
+    } else if constexpr (Kind == OperationKind::SOCKET_INQ) {
+      {
         int queued{};
-        result = ::ioctl(r.fd, FIONREAD, &queued);
+        result = ::ioctl(r.fd_, FIONREAD, &queued);
         if (!result)
           result = queued;
         break;
       }
-      case operation_kind::SOCKET_OUTQ: {
+    } else if constexpr (Kind == OperationKind::SOCKET_OUTQ) {
+      {
         int queued{};
 #if defined(TIOCOUTQ)
-        result = ::ioctl(r.fd, TIOCOUTQ, &queued);
+        result = ::ioctl(r.fd_, TIOCOUTQ, &queued);
 #elif defined(SO_NWRITE)
         socklen_t size = sizeof(queued);
-        result = ::getsockopt(r.fd, SOL_SOCKET, SO_NWRITE, &queued, &size);
+        result = ::getsockopt(r.fd_, SOL_SOCKET, SO_NWRITE, &queued, &size);
 #else
         return -ENOTSUP;
 #endif
@@ -400,12 +358,11 @@ inline std::int64_t perform(io_request& r, bool& connecting) noexcept {
           result = queued;
         break;
       }
-      case operation_kind::UNSUPPORTED:
-      case operation_kind::SEND_ZC:
-      case operation_kind::SENDMSG_ZC:
-        return -ENOTSUP;
-      default:
-        return -EINVAL;
+    } else if constexpr (Kind == OperationKind::UNSUPPORTED || Kind == OperationKind::SEND_ZC
+                         || Kind == OperationKind::SENDMSG_ZC) {
+      return -ENOTSUP;
+    } else {
+      return -EOPNOTSUPP;
     }
   } while (result < 0 && errno == EINTR);
   return result >= 0 ? result : -errno;

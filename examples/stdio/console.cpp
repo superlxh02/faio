@@ -9,8 +9,8 @@
 
 namespace {
 /** @brief 输出完整记录；每一步检查标准流返回的 I/O 错误。 */
-faio::task<int> demonstrate() {
-  const faio::expected<int> answer{42};
+faio::Task<int> demonstrate() {
+  const faio::Expected<int> answer{42};
   const std::optional<int> selected{7};
   const auto prefix = co_await faio::stdio::print("answer={} ", answer);
   if (!prefix)

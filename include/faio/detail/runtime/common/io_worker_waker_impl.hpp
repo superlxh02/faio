@@ -8,7 +8,7 @@
 
 namespace faio::runtime::detail {
 /** @brief 唤醒工作线程处理已发布工作。 */
-inline void io_worker_waker::wake_up() const noexcept {
+inline void IoWorkerWaker::wake_up() const noexcept {
   domain_->wake();
 }
 }  // namespace faio::runtime::detail

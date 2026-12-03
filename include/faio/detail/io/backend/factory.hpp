@@ -21,12 +21,12 @@
 
 #if defined(_WIN32)
 namespace faio::io::windows {
-using backend_box = ::faio::io::detail::backend_box;
+using BackendBox = ::faio::io::detail::BackendBox;
 
 /**  @brief 初始化 IOCP 并建立选定拥有者；失败保留原生错误。 */
-inline std::expected<backend_box, std::error_code> make_iocp_backend() noexcept {
+inline std::expected<BackendBox, std::error_code> make_iocp_backend() noexcept {
   try {
-    return backend_box{std::make_unique<iocp_backend>()};
+    return BackendBox{std::make_unique<IocpBackend>()};
   } catch (const std::system_error& error) {
     return std::unexpected{error.code()};
   } catch (...) {
@@ -40,43 +40,43 @@ namespace faio::io::detail {
 #if defined(__linux__)
 /** @brief 管理 epoll 后端的对象，供平台选择和独立 backend 约定共用。 */
 inline auto make_epoll_backend() {
-  using reactor = basic_reactor_box<epoll_reactor>;
-  return basic_backend_box<epoll_backend>{
-      std::make_unique<epoll_backend>(reactor{std::make_unique<epoll_reactor>()})};
+  using Reactor = BasicReactorBox<EpollReactor>;
+  return BasicBackendBox<EpollBackend>{
+      std::make_unique<EpollBackend>(Reactor{std::make_unique<EpollReactor>()})};
 }
 
 /** @brief 构造当前平台的就绪反应器。 */
-inline reactor_box make_platform_reactor() {
-  return reactor_box{std::make_unique<epoll_reactor>()};
+inline ReactorBox make_platform_reactor() {
+  return ReactorBox{std::make_unique<EpollReactor>()};
 }
 #elif defined(__APPLE__) || defined(__FreeBSD__)
 /** @brief 管理 kqueue 后端的对象，供平台选择和独立 backend 约定共用。 */
 inline auto make_kqueue_backend() {
-  using reactor = basic_reactor_box<kqueue_reactor>;
-  return basic_backend_box<kqueue_backend>{
-      std::make_unique<kqueue_backend>(reactor{std::make_unique<kqueue_reactor>()})};
+  using Reactor = BasicReactorBox<KqueueReactor>;
+  return BasicBackendBox<KqueueBackend>{
+      std::make_unique<KqueueBackend>(Reactor{std::make_unique<KqueueReactor>()})};
 }
 
 /** @brief 构造当前平台的就绪反应器。 */
-inline reactor_box make_platform_reactor() {
-  return reactor_box{std::make_unique<kqueue_reactor>()};
+inline ReactorBox make_platform_reactor() {
+  return ReactorBox{std::make_unique<KqueueReactor>()};
 }
 #endif
 
-inline backend_box make_platform_backend(
+inline BackendBox make_platform_backend(
 #if defined(__linux__)
-    std::optional<runtime::io_backend> requested = {},
+    std::optional<runtime::IoBackend> requested = {},
 #endif
     [[maybe_unused]] unsigned ring_capacity = 256) {
 #if defined(__linux__)
   (void)resolve_io_backend(requested);
 #if defined(FAIO_HAS_IO_URING) && FAIO_HAS_IO_URING
-  return backend_box{std::make_unique<uring_backend>(ring_capacity)};
+  return BackendBox{std::make_unique<UringBackend>(ring_capacity)};
 #else
-  return backend_box{make_epoll_backend()};
+  return BackendBox{make_epoll_backend()};
 #endif
 #elif defined(__APPLE__) || defined(__FreeBSD__)
-  return backend_box{make_kqueue_backend()};
+  return BackendBox{make_kqueue_backend()};
 #elif defined(_WIN32)
   auto backend = windows::make_iocp_backend();
   if (!backend)

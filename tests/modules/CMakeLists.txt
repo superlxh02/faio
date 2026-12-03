@@ -53,6 +53,14 @@ if(FAIO_BUILD_EXAMPLES OR FAIO_BUILD_TESTS)
 endif()
 
 if(FAIO_BUILD_TESTS)
+    add_library(faio_module_coroutine_merge STATIC)
+    set_property(TARGET faio_module_coroutine_merge PROPERTY CXX_SCAN_FOR_MODULES ON)
+    target_link_libraries(faio_module_coroutine_merge PUBLIC faio::module)
+    target_sources(faio_module_coroutine_merge PUBLIC FILE_SET interfaces TYPE CXX_MODULES
+            FILES coroutine_merge.cppm)
+    faio_add_module_example(faio_module_coroutine_merge_contract faio_module_coroutine_merge coroutine_merge.cpp)
+    faio_register_module_test(faio_module_coroutine_merge_contract)
+
     if(TARGET quickstart_module)
         faio_register_module_test(quickstart_module)
     endif()

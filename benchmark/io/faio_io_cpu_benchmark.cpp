@@ -20,15 +20,15 @@
 
 /** @brief 比较热缓存文件传输和相同整数依赖链，计时不含持久化。 */
 namespace {
-using clock_type = std::chrono::steady_clock;
+using ClockType = std::chrono::steady_clock;
 
 /** @brief 输出每次操作的耗时、吞吐量与工作量校验和。 */
 void report(std::string_view scenario,
-            clock_type::time_point start,
+            ClockType::time_point start,
             std::size_t operations,
             std::size_t bytes,
             std::uint64_t checksum = 0) {
-  const double elapsed = std::chrono::duration<double>(clock_type::now() - start).count();
+  const double elapsed = std::chrono::duration<double>(ClockType::now() - start).count();
   std::cout << scenario << ',' << std::fixed << std::setprecision(3)
             << elapsed * 1e9 / static_cast<double>(operations) << ','
             << static_cast<double>(operations) / elapsed << ','
@@ -37,11 +37,11 @@ void report(std::string_view scenario,
 }
 
 /** @brief 预热普通文件后测量指定块大小的完整读写。 */
-faio::task<void> file_case(const std::filesystem::path& path,
+faio::Task<void> file_case(const std::filesystem::path& path,
                            std::size_t block_size,
                            std::size_t operations) {
-  auto file = co_await faio::fs::file::open(
-      path, faio::fs::open_options{}.read().write().create().truncate());
+  auto file = co_await faio::fs::File::open(
+      path, faio::fs::OpenOptions{}.read().write().create().truncate());
   if (!file)
     throw std::runtime_error(std::string{file.error().message()});
 
@@ -59,7 +59,7 @@ faio::task<void> file_case(const std::filesystem::path& path,
   if (!rewound)
     throw std::runtime_error(std::string{rewound.error().message()});
 
-  const auto start_write = clock_type::now();
+  const auto start_write = ClockType::now();
   for (std::size_t i = 0; i < operations; ++i) {
     const auto written = co_await file->write_all(std::span<const char>{buffer});
     if (!written)
@@ -81,7 +81,7 @@ faio::task<void> file_case(const std::filesystem::path& path,
     throw std::runtime_error(std::string{rerewound.error().message()});
 
   std::fill(buffer.begin(), buffer.end(), '\0');
-  const auto start_read = clock_type::now();
+  const auto start_read = ClockType::now();
   std::uint64_t checksum = 0;
   for (std::size_t i = 0; i < operations; ++i) {
     const auto count = co_await file->read_exact(std::span<char>{buffer});
@@ -114,15 +114,15 @@ std::uint64_t cpu_work(std::uint64_t value, std::size_t rounds) noexcept {
 }
 
 /** @brief 在协程中执行固定整数计算负载。 */
-faio::task<std::uint64_t> cpu_task(std::uint64_t seed, std::size_t rounds) {
+faio::Task<std::uint64_t> cpu_task(std::uint64_t seed, std::size_t rounds) {
   co_return cpu_work(seed, rounds);
 }
 
 /** @brief 比较普通协程与阻塞池提交 CPU 负载的开销。 */
-faio::task<void> cpu_case(std::size_t jobs, std::size_t rounds, bool blocking) {
-  std::vector<faio::join_handle<std::uint64_t>> handles;
+faio::Task<void> cpu_case(std::size_t jobs, std::size_t rounds, bool blocking) {
+  std::vector<faio::JoinHandle<std::uint64_t>> handles;
   handles.reserve(jobs);
-  const auto start = clock_type::now();
+  const auto start = ClockType::now();
   for (std::size_t i = 0; i < jobs; ++i) {
     if (blocking)
       handles.push_back(faio::spawn_blocking([i, rounds] { return cpu_work(i + 1, rounds); }));
@@ -140,7 +140,7 @@ faio::task<void> cpu_case(std::size_t jobs, std::size_t rounds, bool blocking) {
 }
 
 /** @brief 运行选定的文件 I/O 和 CPU 负载场景。 */
-faio::task<void> suite(const std::filesystem::path& directory,
+faio::Task<void> suite(const std::filesystem::path& directory,
                        std::size_t n,
                        std::string_view selection) {
   if (selection != "cpu") {
@@ -174,13 +174,13 @@ int main(int argc, char** argv) {
     const std::string_view selection = argc > 4 ? argv[4] : "all";
     if (!n || !workers || (selection != "all" && selection != "io" && selection != "cpu"))
       throw std::invalid_argument("invalid count, workers or suite");
-    faio::log::logger().set_level(faio::log::level::off);
-    auto config = faio::config_builder{}
+    faio::log::logger().set_level(faio::log::Level::OFF);
+    auto config = faio::ConfigBuilder{}
                       .set_num_workers(workers)
                       .set_max_blocking_threads(workers)
                       .set_filesystem_threads(workers)
                       .build();
-    faio::runtime::detail::runtime_context context{config};
+    faio::runtime::detail::RuntimeContext context{config};
     std::cout << "scenario,ns_per_op,ops_per_sec,mib_per_sec,operations,bytes,checksum\n";
     context.block_on(suite(directory, n, selection));
   } catch (const std::exception& error) {

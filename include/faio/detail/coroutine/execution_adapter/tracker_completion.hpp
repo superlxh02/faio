@@ -12,42 +12,42 @@
 
 namespace faio::detail {
 /** @brief 仅启用 execution 时为 task_tracker 附加完成发布状态。 */
-class task_tracker_completion {
+class TaskTrackerCompletion {
  public:
   /** @brief 不借用 tracker；归零通知可能使 tracker 的生命周期结束，发布服务仍须在后续清理期间保持有效。 */
-  class completion_guard {
+  class CompletionGuard {
    public:
     /** @brief 构造完成发布保护。 */
-    completion_guard() noexcept = default;
+    CompletionGuard() noexcept = default;
 
     /** @brief 构造完成发布保护。 */
-    explicit completion_guard(task_completion_ref completion) noexcept : completion_(completion) {}
+    explicit CompletionGuard(TaskCompletionRef completion) noexcept : completion_(completion) {}
 
     /** @brief 禁止复制构造完成发布保护。 */
-    completion_guard(const completion_guard&) = delete;
+    CompletionGuard(const CompletionGuard&) = delete;
     /** @brief 禁止复制赋值。 */
-    completion_guard& operator=(const completion_guard&) = delete;
+    CompletionGuard& operator=(const CompletionGuard&) = delete;
 
     /** @brief 移动构造完成发布保护。 */
-    completion_guard(completion_guard&& other) noexcept
+    CompletionGuard(CompletionGuard&& other) noexcept
         : completion_(std::exchange(other.completion_, {})) {}
 
     /** @brief 销毁完成发布保护。 */
-    ~completion_guard() { completion_.end_publisher(); }
+    ~CompletionGuard() { completion_.end_publisher(); }
 
    private:
-    task_completion_ref completion_;
+    TaskCompletionRef completion_;
   };
 
   /** @brief 添加根任务之前绑定具体发布服务，不接受借用回调或操作表。 */
-  void bind_completion(task_completion_ref completion) noexcept { completion_ = completion; }
+  void bind_completion(TaskCompletionRef completion) noexcept { completion_ = completion; }
 
  protected:
   /** @brief 调用方持有返回的守卫，直到运行时计数和外部子任务租约全部归还。 */
-  completion_guard complete(std::atomic<std::size_t>& pending) noexcept {
+  CompletionGuard complete(std::atomic<std::size_t>& pending) noexcept {
     const auto completion = completion_;
     completion.begin_publisher();
-    completion_guard publisher{completion};
+    CompletionGuard publisher{completion};
     if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
       const bool call_zero = completion && !zero_fired_.exchange(true, std::memory_order_acq_rel);
       pending.notify_all();
@@ -58,7 +58,7 @@ class task_tracker_completion {
   }
 
  private:
-  task_completion_ref completion_;
+  TaskCompletionRef completion_;
   std::atomic<bool> zero_fired_{false};
 };
 }  // namespace faio::detail

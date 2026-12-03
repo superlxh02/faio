@@ -11,76 +11,66 @@
 
 namespace faio::io::detail {
 /**  @brief Send 请求；参数保存在地址稳定的 operation_state 中，挂起前不执行内核操作。 */
-class send_awaiter : public io_registrant_awaiter<send_awaiter, scalar_io_request> {
-  using base_type =
-      io_registrant_awaiter<send_awaiter,
-                            scalar_io_request>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
+class SendAwaiter : public IoRegistrantAwaiter<SendAwaiter, TypedRequest<OperationKind::SEND>> {
+  using BaseType = IoRegistrantAwaiter<
+      SendAwaiter,
+      TypedRequest<OperationKind::SEND>>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
 
  public:
   /** @brief 构造套接字发送等待器。 */
-  send_awaiter(native_descriptor fd, const void* buffer, std::size_t length, int flags)
-      : base_type{[&] {
-          scalar_io_request r;
-          r.kind = operation_kind::SEND;
-          r.fd = fd;
-          r.const_buffer = buffer;
-          r.length = length;
-          r.flags = flags;
+  SendAwaiter(NativeDescriptor fd, const void* buffer, std::size_t length, int flags)
+      : BaseType{[&] {
+          TypedRequest<OperationKind::SEND> r;
+          r.fd_ = fd;
+          r.const_buffer_ = buffer;
+          r.length_ = length;
+          r.flags_ = flags;
           return r;
         }} {}
 
   /** @brief 构造套接字发送等待器。 */
-  send_awaiter(resource_ptr resource, const void* buffer, std::size_t length, int flags)
-      : send_awaiter{resource ? resource->fd() : -1, buffer, length, flags} {
-    this->request_.resource = std::move(resource);
+  SendAwaiter(ResourcePtr resource, const void* buffer, std::size_t length, int flags)
+      : SendAwaiter{resource ? resource->fd() : -1, buffer, length, flags} {
+    this->operation_.resource_ = std::move(resource);
   }
 
   /** @brief 取得异步操作结果。 */
-  auto await_resume() const noexcept -> expected<std::size_t> {
-    if (this->_user_data.result < 0)
-      return std::unexpected{decode_io_error(static_cast<int>(-this->_user_data.result),
-                                             this->_user_data.transferred)};
-    return static_cast<std::size_t>(this->_user_data.result);
-  }
+  auto await_resume() const noexcept -> Expected<std::size_t> { return this->completion_result(); }
 };
 
 /**  @brief SendZC 请求；参数保存在地址稳定的 operation_state 中，挂起前不执行内核操作。 */
-class send_zc_awaiter : public io_registrant_awaiter<send_zc_awaiter> {
-  using base_type =
-      io_registrant_awaiter<send_zc_awaiter>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
+class SendZcAwaiter
+    : public IoRegistrantAwaiter<SendZcAwaiter, TypedRequest<OperationKind::SEND_ZC>> {
+  using BaseType = IoRegistrantAwaiter<
+      SendZcAwaiter,
+      TypedRequest<OperationKind::SEND_ZC>>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
 
  public:
   /** @brief 构造零拷贝发送等待器。 */
-  send_zc_awaiter(
-      native_descriptor fd, const void* buffer, std::size_t length, int flags, unsigned zc_flags)
-      : base_type{[&] {
-          io_request r;
-          r.kind = operation_kind::SEND_ZC;
-          r.fd = fd;
-          r.const_buffer = buffer;
-          r.length = length;
-          r.flags = flags;
-          r.argument = static_cast<int>(zc_flags);
+  SendZcAwaiter(
+      NativeDescriptor fd, const void* buffer, std::size_t length, int flags, unsigned zc_flags)
+      : BaseType{[&] {
+          TypedRequest<OperationKind::SEND_ZC> r;
+          r.fd_ = fd;
+          r.const_buffer_ = buffer;
+          r.length_ = length;
+          r.flags_ = flags;
+          r.argument_ = static_cast<int>(zc_flags);
           return r;
         }} {}
 
   /** @brief 构造零拷贝发送等待器。 */
-  send_zc_awaiter(resource_ptr resource,
-                  const void* buffer,
-                  std::size_t length,
-                  int flags,
-                  unsigned zc_flags = 0)
-      : send_zc_awaiter{resource ? resource->fd() : -1, buffer, length, flags, zc_flags} {
-    request_.resource = std::move(resource);
+  SendZcAwaiter(ResourcePtr resource,
+                const void* buffer,
+                std::size_t length,
+                int flags,
+                unsigned zc_flags = 0)
+      : SendZcAwaiter{resource ? resource->fd() : -1, buffer, length, flags, zc_flags} {
+    operation_.resource_ = std::move(resource);
   }
 
   /** @brief 取得异步操作结果。 */
-  auto await_resume() const noexcept -> expected<std::size_t> {
-    if (this->_user_data.result < 0)
-      return std::unexpected{decode_io_error(static_cast<int>(-this->_user_data.result),
-                                             this->_user_data.transferred)};
-    return static_cast<std::size_t>(this->_user_data.result);
-  }
+  auto await_resume() const noexcept -> Expected<std::size_t> { return this->completion_result(); }
 };
 }  // namespace faio::io::detail
 
@@ -88,13 +78,13 @@ namespace faio::io {
 /**  @brief 操作工厂与等待器在同一头文件中定义，按需包含即可，无需引入其他 I/O 操作。 */
 template <class F>
 inline auto send(F fd, const void* buffer, std::size_t length, int flags = 0) {
-  return detail::send_awaiter{std::move(fd), buffer, length, flags};
+  return detail::SendAwaiter{std::move(fd), buffer, length, flags};
 }
 
 /** @brief 提交零拷贝发送请求。 */
 template <class F>
 inline auto send_zc(
     F fd, const void* buffer, std::size_t length, int flags, unsigned zc_flags = 0) {
-  return detail::send_zc_awaiter{std::move(fd), buffer, length, flags, zc_flags};
+  return detail::SendZcAwaiter{std::move(fd), buffer, length, flags, zc_flags};
 }
 }  // namespace faio::io

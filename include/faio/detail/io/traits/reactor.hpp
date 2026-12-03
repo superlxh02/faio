@@ -13,7 +13,7 @@ template <class R>
 concept reactor_implementation = requires(R& object,
                                           int fd,
                                           std::uint64_t key,
-                                          std::span<readiness_event> out,
+                                          std::span<readiness_event_t> out,
                                           std::optional<int> timeout) {
   { R::backend_name } -> std::convertible_to<const char*>;
   { object.register_resource(fd, key) } noexcept -> std::same_as<int>;

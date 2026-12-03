@@ -13,7 +13,7 @@
 
 namespace faio::tls {
 /** @brief TLS 错误域的稳定错误码，不以 OpenSSL 原生 reason 代替公共分类。 */
-enum class errc : int {
+enum class Errc : int {
   INVALID_CONFIG = 1,            /**< 配置内容或安全选项无效。 */
   INVALID_SERVER_NAME = 2,       /**< 服务端 DNS/IP 名称无效。 */
   CERTIFICATE_VERIFY_FAILED = 3, /**< 证书链验证失败。 */
@@ -46,15 +46,15 @@ inline auto take_openssl_reasons() -> std::vector<std::uint64_t> {
  * @param reasons 在其他 OpenSSL 查询之前保存的原生错误队列。
  * @return 保留稳定错误码、验证结果与原生原因的新错误值。
  */
-inline auto tls_error_with_reasons(errc code,
+inline auto tls_error_with_reasons(Errc code,
                                    std::string message,
                                    std::optional<std::int64_t> verify,
-                                   std::vector<std::uint64_t> reasons) -> error {
-  auto context = std::make_shared<error_context>();
-  context->message = message.empty() ? "TLS error" : std::move(message);
-  context->verify_code = verify;
-  context->native_reasons = std::move(reasons);
-  return error{static_cast<int>(code), 0, error_domain::TLS}.with_context(std::move(context));
+                                   std::vector<std::uint64_t> reasons) -> Error {
+  auto context = std::make_shared<error_context_t>();
+  context->message_ = message.empty() ? "TLS error" : std::move(message);
+  context->verify_code_ = verify;
+  context->native_reasons_ = std::move(reasons);
+  return Error{static_cast<int>(code), 0, ErrorDomain::TLS}.with_context(std::move(context));
 }
 
 /**
@@ -64,7 +64,7 @@ inline auto tls_error_with_reasons(errc code,
  * @param verify 可选的证书验证返回码。
  * @return 保留错误域和诊断上下文的新错误值。
  */
-inline error tls_error(errc code,
+inline Error tls_error(Errc code,
                        std::string message = {},
                        std::optional<std::int64_t> verify = {}) {
   return tls_error_with_reasons(code, std::move(message), verify, take_openssl_reasons());

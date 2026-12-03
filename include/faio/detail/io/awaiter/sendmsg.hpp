@@ -10,99 +10,88 @@
 #endif
 
 namespace faio::io::detail {
+/** @brief 消息描述在构造时验证，错误直接进入结果 ticket。 */
+inline int validate_message(const msghdr* message) noexcept {
+  if (!message)
+    return EFAULT;
+  if (static_cast<std::uint64_t>(message->msg_iovlen) > native_iov_limit)
+    return EINVAL;
+  if (message->msg_iovlen && !message->msg_iov)
+    return EFAULT;
+  return 0;
+}
+
 /**  @brief SendMsg 请求；参数保存在地址稳定的 operation_state 中，挂起前不执行内核操作。 */
-class send_msg_awaiter : public io_registrant_awaiter<send_msg_awaiter> {
-  using base_type =
-      io_registrant_awaiter<send_msg_awaiter>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
+class SendMsgAwaiter
+    : public IoRegistrantAwaiter<SendMsgAwaiter, TypedRequest<OperationKind::SENDMSG>> {
+  using BaseType = IoRegistrantAwaiter<
+      SendMsgAwaiter,
+      TypedRequest<OperationKind::SENDMSG>>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
 
  public:
   /** @brief 构造消息发送等待器。 */
-  send_msg_awaiter(native_descriptor fd, const msghdr* message, unsigned flags)
-      : base_type{[&] {
-          io_request r;
-          r.kind = operation_kind::SENDMSG;
-          r.fd = fd;
-          r.flags = static_cast<int>(flags);
-          if (!message) {
-            r.validation_error = EFAULT;
+  SendMsgAwaiter(NativeDescriptor fd, const msghdr* message, unsigned flags)
+      : BaseType{[&] {
+          TypedRequest<OperationKind::SENDMSG> r;
+          r.fd_ = fd;
+          r.flags_ = static_cast<int>(flags);
+          if (validate_message(message))
             return r;
-          }
-          r.message = *message;
-          if (static_cast<std::uint64_t>(message->msg_iovlen) > native_iov_limit) {
-            r.validation_error = EINVAL;
-            return r;
-          }
-          if (message->msg_iovlen && !message->msg_iov) {
-            r.validation_error = EFAULT;
-            return r;
-          }
+          r.message_ = *message;
           if (message->msg_iovlen)
-            r.vectors.assign(message->msg_iov, message->msg_iov + message->msg_iovlen);
+            r.vectors_.assign(message->msg_iov, message->msg_iov + message->msg_iovlen);
           return r;
-        }()} {}
+        }()} {
+    if (const auto error = validate_message(message); error)
+      this->set_construction_error(error);
+  }
 
   /** @brief 构造消息发送等待器。 */
-  send_msg_awaiter(resource_ptr resource, const msghdr* message, unsigned flags)
-      : send_msg_awaiter{resource ? resource->fd() : -1, message, flags} {
-    this->request_.resource = std::move(resource);
+  SendMsgAwaiter(ResourcePtr resource, const msghdr* message, unsigned flags)
+      : SendMsgAwaiter{resource ? resource->fd() : -1, message, flags} {
+    this->operation_.resource_ = std::move(resource);
   }
 
   /** @brief 取得异步操作结果。 */
-  auto await_resume() const noexcept -> expected<std::size_t> {
-    if (this->_user_data.result < 0)
-      return std::unexpected{decode_io_error(static_cast<int>(-this->_user_data.result),
-                                             this->_user_data.transferred)};
-    return static_cast<std::size_t>(this->_user_data.result);
-  }
+  auto await_resume() const noexcept -> Expected<std::size_t> { return this->completion_result(); }
 };
 
 /**
  *  @brief SendMsgZC 请求；参数保存在地址稳定的 operation_state 中，
  * 挂起前不执行内核操作。
  */
-class send_msg_zc_awaiter : public io_registrant_awaiter<send_msg_zc_awaiter> {
-  using base_type =
-      io_registrant_awaiter<send_msg_zc_awaiter>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
+class SendMsgZcAwaiter
+    : public IoRegistrantAwaiter<SendMsgZcAwaiter, TypedRequest<OperationKind::SENDMSG_ZC>> {
+  using BaseType = IoRegistrantAwaiter<
+      SendMsgZcAwaiter,
+      TypedRequest<OperationKind::SENDMSG_ZC>>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
 
  public:
   /** @brief 构造消息零拷贝发送等待器。 */
-  send_msg_zc_awaiter(native_descriptor fd, const msghdr* message, unsigned flags)
-      : base_type{[&] {
-          io_request r;
-          r.kind = operation_kind::SENDMSG_ZC;
-          r.fd = fd;
-          r.flags = static_cast<int>(flags);
-          if (!message) {
-            r.validation_error = EFAULT;
+  SendMsgZcAwaiter(NativeDescriptor fd, const msghdr* message, unsigned flags)
+      : BaseType{[&] {
+          TypedRequest<OperationKind::SENDMSG_ZC> r;
+          r.fd_ = fd;
+          r.flags_ = static_cast<int>(flags);
+          if (validate_message(message))
             return r;
-          }
-          r.message = *message;
-          if (static_cast<std::uint64_t>(message->msg_iovlen) > native_iov_limit) {
-            r.validation_error = EINVAL;
-            return r;
-          }
-          if (message->msg_iovlen && !message->msg_iov) {
-            r.validation_error = EFAULT;
-            return r;
-          }
+          r.message_ = *message;
           if (message->msg_iovlen)
-            r.vectors.assign(message->msg_iov, message->msg_iov + message->msg_iovlen);
+            r.vectors_.assign(message->msg_iov, message->msg_iov + message->msg_iovlen);
           return r;
-        }()} {}
+        }()} {
+    if (const auto error = validate_message(message); error)
+      this->set_construction_error(error);
+  }
 
   /** @brief 构造消息零拷贝发送等待器。 */
-  send_msg_zc_awaiter(resource_ptr resource, const msghdr* message, unsigned flags)
-      : send_msg_zc_awaiter{resource ? resource->fd() : -1, message, flags} {
-    request_.resource = std::move(resource);
+  SendMsgZcAwaiter(ResourcePtr resource, const msghdr* message, unsigned flags)
+      : SendMsgZcAwaiter{resource ? resource->fd() : -1, message, flags} {
+    operation_.resource_ = std::move(resource);
   }
 
   /** @brief 取得异步操作结果。 */
-  auto await_resume() const noexcept -> expected<std::size_t> {
-    if (this->_user_data.result < 0)
-      return std::unexpected{decode_io_error(static_cast<int>(-this->_user_data.result),
-                                             this->_user_data.transferred)};
-    return static_cast<std::size_t>(this->_user_data.result);
-  }
+  auto await_resume() const noexcept -> Expected<std::size_t> { return this->completion_result(); }
 };
 }  // namespace faio::io::detail
 
@@ -110,12 +99,12 @@ namespace faio::io {
 /**  @brief 操作工厂与等待器在同一头文件中定义，按需包含即可，无需引入其他 I/O 操作。 */
 template <class F>
 inline auto sendmsg(F fd, const msghdr* message, unsigned flags = 0) {
-  return detail::send_msg_awaiter{std::move(fd), message, flags};
+  return detail::SendMsgAwaiter{std::move(fd), message, flags};
 }
 
 /** @brief 提交向量零拷贝发送请求。 */
 template <class F>
 inline auto sendmsg_zc(F fd, const msghdr* message, unsigned flags = 0) {
-  return detail::send_msg_zc_awaiter{std::move(fd), message, flags};
+  return detail::SendMsgZcAwaiter{std::move(fd), message, flags};
 }
 }  // namespace faio::io

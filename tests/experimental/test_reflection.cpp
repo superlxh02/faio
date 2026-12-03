@@ -6,11 +6,12 @@
 #include <gtest/gtest.h>
 
 /** @brief 携带运行时选项的测试类型。 */
-struct[[= faio::experimental::runtime_options{.workers = 3, .io_interval = 7}]] configured_type {};
+struct[[= faio::experimental::runtime_options_t{.workers_ = 3, .io_interval_ = 7}]]
+    configured_type_t {};
 
 /** @brief 类型注解提供声明的运行时配置。 */
 TEST(ExperimentalReflection, AnnotatedOptions) {
-  constexpr auto options = faio::experimental::runtime_options_of<^^configured_type>();
-  EXPECT_EQ(options.workers, 3u);
-  EXPECT_EQ(options.io_interval, 7u);
+  constexpr auto options = faio::experimental::runtime_options_of<^^configured_type_t>();
+  EXPECT_EQ(options.workers_, 3u);
+  EXPECT_EQ(options.io_interval_, 7u);
 }

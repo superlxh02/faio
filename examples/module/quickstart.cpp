@@ -4,11 +4,11 @@
  */
 import faio;
 
-faio::task<int> value(int result) {
+faio::Task<int> value(int result) {
   co_return result;
 }
 
-faio::task<int> answer() {
+faio::Task<int> answer() {
   const auto [left, right] = co_await faio::join(value(20), value(22));
   co_return left + right;
 }

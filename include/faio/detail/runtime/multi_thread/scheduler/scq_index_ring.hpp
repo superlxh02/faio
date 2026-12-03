@@ -21,23 +21,23 @@ namespace faio::runtime::detail {
  *          容量固定为启动时的 2 的幂，SCQ 用 FAA 领取候选位置并帮助越过旧周期。
  *          tail 也可能被 dequeue 的 catch-up 修改，必须保留原子 FAA/CAS 协议。
  */
-template <bool single_consumer = false>
-class scq_index_ring {
-  using word = std::uint64_t;
-  using signed_word = std::int64_t;
-  static_assert(std::atomic<word>::is_always_lock_free);
-  static_assert(std::atomic<signed_word>::is_always_lock_free);
+template <bool SingleConsumer = false>
+class ScqIndexRing {
+  using Word = std::uint64_t;
+  using SignedWord = std::int64_t;
+  static_assert(std::atomic<Word>::is_always_lock_free);
+  static_assert(std::atomic<SignedWord>::is_always_lock_free);
 
  public:
   /** @brief 构造有界索引环形队列。 */
-  explicit scq_index_ring(std::size_t capacity, bool initially_full = false)
+  explicit ScqIndexRing(std::size_t capacity, bool initially_full = false)
       : capacity_(checked_capacity(capacity)),
         ring_size_(capacity_ * 2),
         ring_mask_(ring_size_ - 1),
         cycle_mask_(ring_size_ * 2 - 1),
         order_(std::countr_zero(capacity_)),
-        entries_(std::make_unique<std::atomic<word>[]>(ring_size_)) {
-    constexpr auto all_bits = ~word{};
+        entries_(std::make_unique<std::atomic<Word>[]>(ring_size_)) {
+    constexpr auto all_bits = ~Word{};
     for (std::size_t i = 0; i < ring_size_; ++i)
       entries_[i].store(all_bits, std::memory_order_relaxed);
     if (initially_full) {
@@ -50,20 +50,20 @@ class scq_index_ring {
   }
 
   /** @brief 禁止复制构造有界索引环形队列。 */
-  scq_index_ring(const scq_index_ring&) = delete;
+  ScqIndexRing(const ScqIndexRing&) = delete;
   /** @brief 禁止复制赋值。 */
-  scq_index_ring& operator=(const scq_index_ring&) = delete;
+  ScqIndexRing& operator=(const ScqIndexRing&) = delete;
   /** @brief 禁止移动构造有界索引环形队列。 */
-  scq_index_ring(scq_index_ring&&) = delete;
+  ScqIndexRing(ScqIndexRing&&) = delete;
   /** @brief 禁止移动赋值。 */
-  scq_index_ring& operator=(scq_index_ring&&) = delete;
+  ScqIndexRing& operator=(ScqIndexRing&&) = delete;
   /** @brief 销毁有界索引环形队列。 */
-  ~scq_index_ring() = default;
+  ~ScqIndexRing() = default;
 
   /** @brief 持有的索引成为本环元素；容量由外层索引守恒保证。 */
   void push(std::size_t index) noexcept {
     assert(index < capacity_);
-    const auto encoded = static_cast<word>(index) ^ ring_mask_;
+    const auto encoded = static_cast<Word>(index) ^ ring_mask_;
     for (;;) {
       const auto tail = tail_.fetch_add(1, std::memory_order_acq_rel);
       const auto cycle = (tail << 1) | cycle_mask_;
@@ -102,9 +102,9 @@ class scq_index_ring {
           slot.fetch_or(ring_mask_, std::memory_order_acq_rel);
           return static_cast<std::size_t>(entry & ring_mask_);
         }
-        word desired;
+        Word desired;
         if ((entry | ring_size_) != entry_cycle) {
-          desired = entry & ~static_cast<word>(ring_size_);
+          desired = entry & ~static_cast<Word>(ring_size_);
           if (entry == desired)
             break;
         } else {
@@ -145,32 +145,32 @@ class scq_index_ring {
 
  private:
   /** @brief 比较左值是否小于右值。 */
-  static bool less(word left, word right) noexcept {
-    return std::bit_cast<signed_word>(left - right) < 0;
+  static bool less(Word left, Word right) noexcept {
+    return std::bit_cast<SignedWord>(left - right) < 0;
   }
 
   /** @brief 比较左值是否大于右值。 */
-  static bool greater(word left, word right) noexcept {
-    return std::bit_cast<signed_word>(left - right) > 0;
+  static bool greater(Word left, Word right) noexcept {
+    return std::bit_cast<SignedWord>(left - right) > 0;
   }
 
   /** @brief 按环大小和位数旋转索引，计算底层槽位位置。 */
-  static std::size_t raw_map(word index, unsigned bits, std::size_t size) noexcept {
+  static std::size_t raw_map(Word index, unsigned bits, std::size_t size) noexcept {
     const auto rotate = bits < 4 ? bits : 4;
     return static_cast<std::size_t>(((index & (size - 1)) >> (bits - rotate))
                                     | ((index << rotate) & (size - 1)));
   }
 
   /** @brief 将逻辑索引映射为当前环的槽位位置。 */
-  std::size_t map(word index) const noexcept { return raw_map(index, order_ + 1, ring_size_); }
+  std::size_t map(Word index) const noexcept { return raw_map(index, order_ + 1, ring_size_); }
 
   /** @brief 返回根据环容量计算的最大重试阈值。 */
-  signed_word max_threshold() const noexcept {
-    return static_cast<signed_word>(capacity_ + ring_size_ - 1);
+  SignedWord max_threshold() const noexcept {
+    return static_cast<SignedWord>(capacity_ + ring_size_ - 1);
   }
 
   /** @brief 当 tail 落后于 head 时，尝试将 tail 推进到 head。 */
-  void catch_up(word tail, word head) noexcept {
+  void catch_up(Word tail, Word head) noexcept {
     while (!tail_.compare_exchange_weak(
         tail, head, std::memory_order_acq_rel, std::memory_order_acquire)) {
       head = head_.load(std::memory_order_acquire);
@@ -185,9 +185,9 @@ class scq_index_ring {
   const std::size_t ring_mask_;
   const std::size_t cycle_mask_;
   const unsigned order_;
-  std::unique_ptr<std::atomic<word>[]> entries_;
-  alignas(128) std::atomic<word> head_{};
-  alignas(128) std::atomic<signed_word> threshold_{-1};
-  alignas(128) std::atomic<word> tail_{};
+  std::unique_ptr<std::atomic<Word>[]> entries_;
+  alignas(128) std::atomic<Word> head_{};
+  alignas(128) std::atomic<SignedWord> threshold_{-1};
+  alignas(128) std::atomic<Word> tail_{};
 };
 }  // namespace faio::runtime::detail

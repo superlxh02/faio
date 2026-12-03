@@ -11,8 +11,8 @@
 
 namespace {
 /** @brief 每次读满当前消息的长度，避免把流的一次短读当作完整回显。 */
-faio::task<int> request_echo(std::string address) {
-  auto stream = co_await faio::net::unix::unix_stream::connect(address);
+faio::Task<int> request_echo(std::string address) {
+  auto stream = co_await faio::net::unix::UnixStream::connect(address);
   if (!stream) {
     faio::log::logger().error("连接 {} 失败：{}", address, stream.error().message());
     co_return 1;

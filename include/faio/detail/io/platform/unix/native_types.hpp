@@ -9,6 +9,6 @@
 
 namespace faio::io::detail {
 /**  @brief POSIX 原生描述符使用系统的 int 表示。 */
-using native_descriptor = int;
+using NativeDescriptor = int;
 }  // namespace faio::io::detail
 #endif

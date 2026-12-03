@@ -15,7 +15,7 @@ namespace {
  * @param started 调用方借出的标志，存活到直接等待结束。
  * @return 报价。
  */
-faio::task<int> direct_quote(bool& started) {
+faio::Task<int> direct_quote(bool& started) {
   started = true;
   co_await faio::this_coro::yield();
   co_return 21;
@@ -27,7 +27,7 @@ faio::task<int> direct_quote(bool& started) {
  * @return 有效报价。
  * @throws std::invalid_argument 报价为负数，异常由等待方收到。
  */
-faio::task<int> quote(int price) {
+faio::Task<int> quote(int price) {
   if (price < 0)
     throw std::invalid_argument("报价为负数");
   co_await faio::this_coro::yield();
@@ -35,7 +35,7 @@ faio::task<int> quote(int price) {
 }
 
 /** @brief 检查惰性、独立启动和句柄的异常交付。 */
-faio::task<void> show_tasks() {
+faio::Task<void> show_tasks() {
   bool started = false;
   auto pending = direct_quote(started);
   if (started)
@@ -75,8 +75,8 @@ faio::task<void> show_tasks() {
  */
 int main() {
   try {
-    faio::runtime::configure(faio::config_builder{}
-                                 .set_mode(faio::runtime::mode::MULTI_THREAD)
+    faio::runtime::configure(faio::ConfigBuilder{}
+                                 .set_mode(faio::runtime::Mode::MULTI_THREAD)
                                  .set_num_workers(2)
                                  .build());
     faio::block_on(show_tasks());

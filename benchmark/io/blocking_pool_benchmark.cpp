@@ -27,9 +27,9 @@
 
 namespace {
 using namespace std::chrono_literals;
-using clock_type = std::chrono::steady_clock;
-using pool_policy = faio::runtime::blocking_pool_policy;
-using service = faio::blocking::service;
+using ClockType = std::chrono::steady_clock;
+using PoolPolicy = faio::runtime::BlockingPoolPolicy;
+using Service = faio::blocking::Service;
 
 constexpr auto keep_alive = 50ms;
 constexpr auto warm_gap = 2ms;
@@ -45,7 +45,7 @@ constexpr std::size_t compute_batches = 30;
 constexpr std::size_t compute_batch_size = 256;
 constexpr std::size_t queue_limit = 4096;
 
-double microseconds(clock_type::duration duration) {
+double microseconds(ClockType::duration duration) {
   return std::chrono::duration<double, std::micro>(duration).count();
 }
 
@@ -64,9 +64,9 @@ std::uint64_t cpu_work(std::uint64_t value) {
   return value;
 }
 
-class benchmark {
+class Benchmark {
  public:
-  benchmark(pool_policy policy, std::size_t thread_limit)
+  Benchmark(PoolPolicy policy, std::size_t thread_limit)
       : policy_(policy), thread_limit_(thread_limit) {}
 
   void run() const {
@@ -85,15 +85,15 @@ class benchmark {
   }
 
  private:
-  std::unique_ptr<service> make_pool() const {
-    if (policy_ == pool_policy::ELASTIC)
-      return std::make_unique<service>(thread_limit_, queue_limit, keep_alive);
-    return std::make_unique<service>(thread_limit_, queue_limit);
+  std::unique_ptr<Service> make_pool() const {
+    if (policy_ == PoolPolicy::ELASTIC)
+      return std::make_unique<Service>(thread_limit_, queue_limit, keep_alive);
+    return std::make_unique<Service>(thread_limit_, queue_limit);
   }
 
-  faio::runtime::config make_runtime_config() const {
-    return faio::config_builder{}
-        .set_mode(faio::runtime::mode::CURRENT_THREAD)
+  faio::runtime::Config make_runtime_config() const {
+    return faio::ConfigBuilder{}
+        .set_mode(faio::runtime::Mode::CURRENT_THREAD)
         .set_max_blocking_threads(thread_limit_)
         .set_blocking_pool_policy(policy_)
         .set_blocking_keep_alive(keep_alive)
@@ -101,7 +101,7 @@ class benchmark {
   }
 
   template <std::invocable Job>
-  static void submit(service& pool, Job&& job) {
+  static void submit(Service& pool, Job&& job) {
     auto result = pool.try_submit(std::forward<Job>(job));
     if (!result)
       throw std::runtime_error(std::string{result.error().message()});
@@ -112,7 +112,7 @@ class benchmark {
               std::size_t threads,
               double jobs_per_second = 0) const {
     std::ranges::sort(latency);
-    std::cout << scenario << ',' << (policy_ == pool_policy::FIXED ? "fixed" : "elastic") << ','
+    std::cout << scenario << ',' << (policy_ == PoolPolicy::FIXED ? "fixed" : "elastic") << ','
               << thread_limit_ << ',' << latency.size() << ',';
     if (!latency.empty())
       std::cout << percentile(latency, 0.50) << ',' << percentile(latency, 0.99);
@@ -126,13 +126,13 @@ class benchmark {
     std::vector<double> destructors(lifecycle_samples);
     std::size_t threads = 0;
     for (std::size_t i = 0; i <= lifecycle_samples; ++i) {
-      const auto before = clock_type::now();
+      const auto before = ClockType::now();
       auto pool = make_pool();
-      const auto constructed = clock_type::now();
+      const auto constructed = ClockType::now();
       threads = pool->started_threads();
-      const auto closing = clock_type::now();
+      const auto closing = ClockType::now();
       pool.reset();
-      const auto closed = clock_type::now();
+      const auto closed = ClockType::now();
       if (i != 0) {
         constructors[i - 1] = microseconds(constructed - before);
         destructors[i - 1] = microseconds(closed - closing);
@@ -147,34 +147,34 @@ class benchmark {
     std::vector<double> constructors(lifecycle_samples);
     std::vector<double> destructors(lifecycle_samples);
     for (std::size_t i = 0; i <= lifecycle_samples; ++i) {
-      const auto before = clock_type::now();
-      auto runtime = std::make_unique<faio::runtime::detail::runtime_context>(config);
-      const auto constructed = clock_type::now();
+      const auto before = ClockType::now();
+      auto runtime = std::make_unique<faio::runtime::detail::RuntimeContext>(config);
+      const auto constructed = ClockType::now();
       runtime.reset();
-      const auto closed = clock_type::now();
+      const auto closed = ClockType::now();
       if (i != 0) {
         constructors[i - 1] = microseconds(constructed - before);
         destructors[i - 1] = microseconds(closed - constructed);
       }
     }
-    report("runtime_construct", constructors, policy_ == pool_policy::FIXED ? thread_limit_ : 0);
+    report("runtime_construct", constructors, policy_ == PoolPolicy::FIXED ? thread_limit_ : 0);
     report("runtime_destroy", destructors, 0);
   }
 
-  static faio::task<std::size_t> run_sparse_tasks(std::span<double> latency) {
+  static faio::Task<std::size_t> run_sparse_tasks(std::span<double> latency) {
     co_await faio::spawn_blocking([] {});
     for (double& sample : latency) {
       std::this_thread::sleep_for(warm_gap);
-      const auto queued = clock_type::now();
+      const auto queued = ClockType::now();
       sample = co_await faio::spawn_blocking(
-          [queued] { return microseconds(clock_type::now() - queued); });
+          [queued] { return microseconds(ClockType::now() - queued); });
     }
     co_return faio::detail::current_blocking_pool()->service().started_threads();
   }
 
   void runtime_warm_sparse() const {
     std::vector<double> latency(sparse_samples);
-    faio::runtime::detail::runtime_context runtime{make_runtime_config()};
+    faio::runtime::detail::RuntimeContext runtime{make_runtime_config()};
     const auto threads = runtime.block_on(run_sparse_tasks(latency));
     report("spawn_blocking_warm_sparse_start", latency, threads);
   }
@@ -187,9 +187,9 @@ class benchmark {
     done.acquire();
     for (double& sample : latency) {
       std::this_thread::sleep_for(warm_gap);
-      const auto queued = clock_type::now();
+      const auto queued = ClockType::now();
       submit(*pool, [&sample, &done, queued] {
-        sample = microseconds(clock_type::now() - queued);
+        sample = microseconds(ClockType::now() - queued);
         done.release();
       });
       done.acquire();
@@ -213,9 +213,9 @@ class benchmark {
       pending.store(burst_size, std::memory_order_relaxed);
       auto burst = std::span{latency}.subspan(i * burst_size, burst_size);
       for (double& sample : burst) {
-        const auto queued = clock_type::now();
+        const auto queued = ClockType::now();
         submit(*pool, [&sample, &pending, &done, queued] {
-          sample = microseconds(clock_type::now() - queued);
+          sample = microseconds(ClockType::now() - queued);
           std::this_thread::sleep_for(burst_work_time);
           if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1)
             done.release();
@@ -250,15 +250,15 @@ class benchmark {
       done.acquire();
     };
     run_batch();
-    const auto start = clock_type::now();
+    const auto start = ClockType::now();
     for (std::size_t i = 0; i < batches; ++i)
       run_batch();
-    const auto elapsed = std::chrono::duration<double>(clock_type::now() - start).count();
+    const auto elapsed = std::chrono::duration<double>(ClockType::now() - start).count();
     const auto jobs = static_cast<double>(batches * batch_size);
     report(scenario, {}, pool->started_threads(), jobs / elapsed);
   }
 
-  pool_policy policy_;
+  PoolPolicy policy_;
   std::size_t thread_limit_;
 };
 }  // namespace
@@ -277,10 +277,10 @@ int main(int argc, char** argv) try {
     if (error != std::errc{} || parsed != end || limit == 0)
       throw std::invalid_argument("thread_limit must be a positive integer");
   }
-  const auto policy = mode == "fixed" ? pool_policy::FIXED : pool_policy::ELASTIC;
+  const auto policy = mode == "fixed" ? PoolPolicy::FIXED : PoolPolicy::ELASTIC;
   std::cout << std::fixed << std::setprecision(3);
   std::cout << "scenario,policy,thread_limit,samples,p50_us,p99_us,jobs_per_sec,blocking_threads\n";
-  benchmark{policy, limit}.run();
+  Benchmark{policy, limit}.run();
   return EXIT_SUCCESS;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

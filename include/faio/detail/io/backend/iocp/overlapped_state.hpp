@@ -16,14 +16,14 @@ namespace faio::io::windows {
  *          token、请求租约和取消状态由后端节点/公共域独立维护，避免双重终态。
  */
 template <class Owner>
-struct overlapped_operation_state {
+struct overlapped_operation_state_t {
   static_assert(!std::is_void_v<Owner>, "OVERLAPPED owner must retain its concrete type");
 #if defined(_WIN32)
-  OVERLAPPED overlapped{};
+  OVERLAPPED overlapped_{};
 #else
-  alignas(void*) std::array<std::byte, sizeof(void*) * 4> overlapped{};
+  alignas(void*) std::array<std::byte, sizeof(void*) * 4> overlapped_{};
 #endif
-  Owner* owner{}; /**< 纯用户态池节点，不指向协程帧或可移动包装对象。 */
+  Owner* owner_{}; /**< 纯用户态池节点，不指向协程帧或可移动包装对象。 */
 };
 
 }  // namespace faio::io::windows

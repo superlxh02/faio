@@ -3,64 +3,63 @@
  * @brief 请求方向与快速完成规则。
  */
 #pragma once
-#include "faio/detail/io/protocol/request.hpp"
+#include "faio/detail/io/protocol/typed_request.hpp"
 #include <algorithm>
 
 namespace faio::io::detail {
 /** @brief 按操作种类计算占用读方向、写方向或仅观察的执行权。 */
-inline std::uint32_t direction_of(operation_kind kind) noexcept {
+inline constexpr std::uint32_t direction_of(OperationKind kind) noexcept {
   switch (kind) {
-    case operation_kind::RECV:
-    case operation_kind::RECVFROM:
-    case operation_kind::RECVMSG:
-    case operation_kind::ACCEPT:
-    case operation_kind::ACCEPT_NOWAIT:
-    case operation_kind::READ:
-    case operation_kind::READV:
+    case OperationKind::RECV:
+    case OperationKind::RECVFROM:
+    case OperationKind::RECVMSG:
+    case OperationKind::ACCEPT:
+    case OperationKind::ACCEPT_NOWAIT:
+    case OperationKind::READ:
+    case OperationKind::READV:
       return 1;
-    case operation_kind::SEND:
-    case operation_kind::SENDTO:
-    case operation_kind::SENDMSG:
-    case operation_kind::SEND_ZC:
-    case operation_kind::SENDMSG_ZC:
-    case operation_kind::CONNECT:
-    case operation_kind::WRITE:
-    case operation_kind::WRITEV:
+    case OperationKind::SEND:
+    case OperationKind::SENDTO:
+    case OperationKind::SENDMSG:
+    case OperationKind::SEND_ZC:
+    case OperationKind::SENDMSG_ZC:
+    case OperationKind::CONNECT:
+    case OperationKind::WRITE:
+    case OperationKind::WRITEV:
       return 2;
     default:
       return 0;
   }
 }
 
-/** @brief 检查请求是否显式允许按字节流空读写规则立即完成。 */
-inline bool empty_stream_request(const io_request& request) noexcept {
-  if (!request.empty_success)
+/** @brief 具体流参数的零长度判定，不读取不相关操作成员。 */
+template <OperationKind Kind>
+inline bool empty_stream_request(const TypedRequest<Kind>& request, bool enabled = false) noexcept {
+  if (!enabled)
     return false;
-  switch (request.kind) {
-    case operation_kind::RECV:
-    case operation_kind::SEND:
-    case operation_kind::SEND_ZC:
-    case operation_kind::READ:
-    case operation_kind::WRITE:
-      return request.length == 0;
-    case operation_kind::READV:
-    case operation_kind::WRITEV:
-    case operation_kind::SENDMSG:
-    case operation_kind::SENDMSG_ZC:
-      return std::all_of(request.vectors.begin(), request.vectors.end(), [](const iovec& vector) {
-        return vector.iov_len == 0;
-      });
-    case operation_kind::RECVMSG:
-      if (!request.output_message)
-        return false;
-      if (static_cast<std::uint64_t>(request.output_message->msg_iovlen) > native_iov_limit)
-        return false;
-      for (std::size_t i = 0; i < static_cast<std::size_t>(request.output_message->msg_iovlen); ++i)
-        if (!request.output_message->msg_iov || request.output_message->msg_iov[i].iov_len != 0)
-          return false;
-      return true;
-    default:
+  if constexpr (Kind == OperationKind::RECV || Kind == OperationKind::SEND
+                || Kind == OperationKind::SEND_ZC || Kind == OperationKind::READ
+                || Kind == OperationKind::WRITE)
+    return request.length_ == 0;
+  else if constexpr (Kind == OperationKind::READV || Kind == OperationKind::WRITEV
+                     || Kind == OperationKind::SENDMSG || Kind == OperationKind::SENDMSG_ZC)
+    return std::all_of(request.vectors_.begin(), request.vectors_.end(), [](const iovec& vector) {
+      return vector.iov_len == 0;
+    });
+  else if constexpr (Kind == OperationKind::RECVMSG) {
+    if (!request.output_message_)
       return false;
-  }
+    if constexpr (std::signed_integral<decltype(request.output_message_->msg_iovlen)>)
+      if (request.output_message_->msg_iovlen < 0)
+        return false;
+    if (static_cast<std::size_t>(request.output_message_->msg_iovlen) > native_iov_limit)
+      return false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(request.output_message_->msg_iovlen); ++i)
+      if (!request.output_message_->msg_iov || request.output_message_->msg_iov[i].iov_len)
+        return false;
+    return true;
+  } else
+    return false;
 }
+
 }  // namespace faio::io::detail

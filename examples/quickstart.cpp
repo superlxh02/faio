@@ -1,25 +1,16 @@
 /**
  * @file examples/quickstart.cpp
- * @brief 第一个异步程序：组合一个任务，等待它输出问候语。
+ * @brief 第一个异步程序：创建一个协程任务，通过标准异步输出流打印问候语。
  */
 #include <faio/faio.hpp>
 
-#include <chrono>
-
-using namespace std::chrono_literals;
-
-/** @brief 挂起 10 毫秒，然后输出 `Hello, world!`。 */
-faio::task<void> hello() {
-  co_await faio::time::sleep(10ms);
-  faio::log::logger().info("Hello, world!");
-}
-
-/** @brief 组合 hello 任务并等待它完成。 */
-faio::task<void> run() {
-  co_await faio::join(hello());
+/** @brief 通过标准异步输出流打印 `Hello, world!`。 */
+faio::Task<void> hello() {
+  co_await faio::stdio::println("Hello, world!");
+  co_return;
 }
 
 /** @brief 在同步入口驱动任务直到完成。 */
 int main() {
-  faio::block_on(run());
+  faio::block_on(hello());
 }

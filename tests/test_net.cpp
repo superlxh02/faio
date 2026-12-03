@@ -16,27 +16,28 @@
 #endif
 
 namespace {
-struct throwing_endpoint_text {
+class ThrowingEndpointText {
+ public:
   operator std::string_view() const { throw std::runtime_error("endpoint conversion failed"); }
 };
 
 /** @brief 接受一个连接并回传四字节消息。 */
-faio::task<void> echo(faio::net::tcp_listener& listener) {
+faio::Task<void> echo(faio::net::TcpListener& listener) {
   auto accepted = faio_test::take(co_await listener.accept());
   auto stream = std::move(accepted.first);
   std::array<char, 4> bytes{};
   faio_test::take(co_await stream.read_exact(bytes));
   faio_test::take(co_await stream.write_all(bytes));
-  faio_test::take(co_await stream.shutdown(faio::io::shutdown_behavior::WRITE));
+  faio_test::take(co_await stream.shutdown(faio::io::ShutdownBehavior::WRITE));
 }
 
 /** @brief 通过本地 TCP 连接验证完整读写与 EOF。 */
-faio::task<bool> tcp_roundtrip() {
+faio::Task<bool> tcp_roundtrip() {
   auto listener = faio_test::take(
-      faio::net::tcp_listener::bind(faio_test::take(faio::net::endpoint::parse("127.0.0.1", 0))));
+      faio::net::TcpListener::bind(faio_test::take(faio::net::Endpoint::parse("127.0.0.1", 0))));
   auto server = faio::spawn(echo(listener));
   auto client = faio_test::take(
-      co_await faio::net::tcp_stream::connect(faio_test::take(listener.local_addr())));
+      co_await faio::net::TcpStream::connect(faio_test::take(listener.local_addr())));
   faio_test::take(client.set_nodelay(true));
   const std::array<char, 4> payload{'f', 'a', 'i', 'o'};
   faio_test::take(co_await client.write_all(payload));
@@ -49,7 +50,7 @@ faio::task<bool> tcp_roundtrip() {
 }
 
 /** @brief 连续回传单字节消息，用较大的缓冲区接收，确保发生短读。 */
-faio::task<void> short_read_echo(faio::net::tcp_listener& listener) {
+faio::Task<void> short_read_echo(faio::net::TcpListener& listener) {
   auto accepted = faio_test::take(co_await listener.accept());
   auto stream = std::move(accepted.first);
   std::array<char, 32> bytes{};
@@ -60,16 +61,16 @@ faio::task<void> short_read_echo(faio::net::tcp_listener& listener) {
       throw std::runtime_error("短读回显长度错误");
     faio_test::take(co_await stream.write_all(std::span<const char>{bytes}.first(count)));
   }
-  faio_test::take(co_await stream.shutdown(faio::io::shutdown_behavior::WRITE));
+  faio_test::take(co_await stream.shutdown(faio::io::ShutdownBehavior::WRITE));
 }
 
 /** @brief 短读后的下一批数据、窥视及对端半关闭均能正常完成。 */
-faio::task<bool> stream_short_reads() {
+faio::Task<bool> stream_short_reads() {
   auto listener = faio_test::take(
-      faio::net::tcp_listener::bind(faio_test::take(faio::net::endpoint::parse("127.0.0.1", 0))));
+      faio::net::TcpListener::bind(faio_test::take(faio::net::Endpoint::parse("127.0.0.1", 0))));
   auto server = faio::spawn(short_read_echo(listener));
   auto client = faio_test::take(
-      co_await faio::net::tcp_stream::connect(faio_test::take(listener.local_addr())));
+      co_await faio::net::TcpStream::connect(faio_test::take(listener.local_addr())));
   std::array<char, 32> bytes{};
   for (unsigned round = 0; round != 16; ++round) {
     const char value = static_cast<char>('a' + round);
@@ -92,23 +93,23 @@ faio::task<bool> stream_short_reads() {
 }
 
 /** @brief 通知父任务后等待下一字节，等待期间可由外部线程取消。 */
-faio::task<faio::expected<std::size_t>> read_until_cancelled(faio::net::tcp_stream& stream,
-                                                             faio::sync::latch& started) {
+faio::Task<faio::Expected<std::size_t>> read_until_cancelled(faio::net::TcpStream& stream,
+                                                             faio::sync::Latch& started) {
   std::array<char, 1> bytes{};
   started.count_down();
   co_return co_await stream.read(bytes).set_timeout(std::chrono::seconds{2});
 }
 
 /** @brief 挂起的读取在取消或超时后释放读取权，后续读取仍能接收完整数据。 */
-faio::task<bool> read_after_cancel_and_timeout() {
+faio::Task<bool> read_after_cancel_and_timeout() {
   auto listener = faio_test::take(
-      faio::net::tcp_listener::bind(faio_test::take(faio::net::endpoint::parse("127.0.0.1", 0))));
+      faio::net::TcpListener::bind(faio_test::take(faio::net::Endpoint::parse("127.0.0.1", 0))));
   auto client = faio_test::take(
-      co_await faio::net::tcp_stream::connect(faio_test::take(listener.local_addr())));
+      co_await faio::net::TcpStream::connect(faio_test::take(listener.local_addr())));
   auto accepted = faio_test::take(co_await listener.accept());
   auto& stream = accepted.first;
 
-  faio::sync::latch started{1};
+  faio::sync::Latch started{1};
   auto pending = faio::spawn(read_until_cancelled(stream, started));
   co_await started.wait();
   std::jthread canceller([&] { pending.request_stop(); });
@@ -130,10 +131,10 @@ faio::task<bool> read_after_cancel_and_timeout() {
 }
 
 /** @brief UDP 保留数据报边界，包括空数据报。 */
-faio::task<bool> udp_roundtrip() {
-  const auto loopback = faio_test::take(faio::net::endpoint::parse("127.0.0.1", 0));
-  auto sender = faio_test::take(faio::net::udp_datagram::bind(loopback));
-  auto receiver = faio_test::take(faio::net::udp_datagram::bind(loopback));
+faio::Task<bool> udp_roundtrip() {
+  const auto loopback = faio_test::take(faio::net::Endpoint::parse("127.0.0.1", 0));
+  auto sender = faio_test::take(faio::net::UdpDatagram::bind(loopback));
+  auto receiver = faio_test::take(faio::net::UdpDatagram::bind(loopback));
   const auto destination = faio_test::take(receiver.local_addr());
   const std::array<char, 4> payload{'U', 'D', 'P', '!'};
   faio_test::take(co_await sender.send_to(payload, destination));
@@ -148,17 +149,17 @@ faio::task<bool> udp_roundtrip() {
 }
 
 /** @brief 字符串绑定保持同步接口，并沿用默认或显式 I/O 上下文。 */
-faio::task<faio::expected<bool>> string_bindings(bool ipv6) {
-  const auto context = faio::io::io_context::current();
+faio::Task<faio::Expected<bool>> string_bindings(bool ipv6) {
+  const auto context = faio::io::IoContext::current();
   const std::string_view text = ipv6 ? "[::1]:0" : "127.0.0.1:0";
-  auto listener = faio::net::tcp_listener::bind(text, context, 8);
+  auto listener = faio::net::TcpListener::bind(text, context, 8);
   if (!listener)
     co_return std::unexpected{listener.error()};
-  auto explicit_listener = faio_test::take(faio::net::tcp_listener::bind(context, text, 8));
-  auto datagram = faio_test::take(faio::net::udp_socket::bind(text, context));
-  auto explicit_datagram = faio_test::take(faio::net::udp_socket::bind(context, text));
-  auto socket = faio_test::take(ipv6 ? faio::net::tcp_socket::new_v6(context)
-                                     : faio::net::tcp_socket::new_v4(context));
+  auto explicit_listener = faio_test::take(faio::net::TcpListener::bind(context, text, 8));
+  auto datagram = faio_test::take(faio::net::UdpSocket::bind(text, context));
+  auto explicit_datagram = faio_test::take(faio::net::UdpSocket::bind(context, text));
+  auto socket = faio_test::take(ipv6 ? faio::net::TcpSocket::new_v6(context)
+                                     : faio::net::TcpSocket::new_v4(context));
   faio_test::take(socket.bind(text));
   co_return faio_test::take(listener->local_addr()).port() != 0
       && faio_test::take(explicit_listener.local_addr()).port() != 0
@@ -168,9 +169,9 @@ faio::task<faio::expected<bool>> string_bindings(bool ipv6) {
 }
 
 /** @brief 连接任务在首次恢复之前持有文本，支持数字地址与域名。 */
-faio::task<bool> tcp_string_connections() {
-  const auto context = faio::io::io_context::current();
-  auto listener = faio_test::take(faio::net::tcp_listener::bind("127.0.0.1:0"));
+faio::Task<bool> tcp_string_connections() {
+  const auto context = faio::io::IoContext::current();
+  auto listener = faio_test::take(faio::net::TcpListener::bind("127.0.0.1:0"));
   const auto address = faio_test::take(listener.local_addr());
   for (const bool hostname : {false, true}) {
     auto pending = [&] {
@@ -178,8 +179,8 @@ faio::task<bool> tcp_string_connections() {
           hostname ? "localhost:" + std::to_string(address.port()) : address.to_string();
       text.reserve(128);
       if (hostname)
-        return faio::net::tcp_stream::connect(context, std::string_view{text});
-      return faio::net::tcp_stream::connect(std::string_view{text}, context);
+        return faio::net::TcpStream::connect(context, std::string_view{text});
+      return faio::net::TcpStream::connect(std::string_view{text}, context);
     }();
     auto client = faio_test::take(co_await std::move(pending));
     auto server = faio_test::take(co_await listener.accept());
@@ -192,7 +193,7 @@ faio::task<bool> tcp_string_connections() {
   }
 
   auto pending = [&] {
-    auto socket = faio_test::take(faio::net::tcp_socket::new_v4());
+    auto socket = faio_test::take(faio::net::TcpSocket::new_v4());
     faio_test::take(socket.bind("127.0.0.1:0"));
     std::string text = address.to_string();
     text.reserve(128);
@@ -206,9 +207,9 @@ faio::task<bool> tcp_string_connections() {
 }
 
 /** @brief UDP 文本解析失败不改变绑定状态，连接任务保留字符串与资源。 */
-faio::task<bool> udp_string_connections() {
-  auto receiver = faio_test::take(faio::net::udp_socket::bind("127.0.0.1:0"));
-  auto sender = faio_test::take(faio::net::udp_socket::bind("127.0.0.1:0"));
+faio::Task<bool> udp_string_connections() {
+  auto receiver = faio_test::take(faio::net::UdpSocket::bind("127.0.0.1:0"));
+  auto sender = faio_test::take(faio::net::UdpSocket::bind("127.0.0.1:0"));
   const auto original = faio_test::take(sender.local_addr());
   const auto invalid = co_await sender.connect("127.0.0.1:65536");
   if (invalid || invalid.error().value() != EINVAL
@@ -230,11 +231,11 @@ faio::task<bool> udp_string_connections() {
 
   for (const int input : {0, 1, 2}) {
     auto owned = [&] {
-      auto socket = faio_test::take(faio::net::udp_socket::bind("127.0.0.1:0"));
+      auto socket = faio_test::take(faio::net::UdpSocket::bind("127.0.0.1:0"));
       if (input == 0)
         return socket.connect(destination);
       if (input == 1)
-        return socket.connect(faio::net::host_port{"localhost", destination.port()});
+        return socket.connect(faio::net::HostPort{"localhost", destination.port()});
       std::string text = "localhost:" + std::to_string(destination.port());
       text.reserve(128);
       return socket.connect(std::string_view{text});
@@ -248,15 +249,15 @@ faio::task<bool> udp_string_connections() {
 }
 
 /** @brief 转换端点文本抛异常时，不消费尚未交给连接任务的配置 socket。 */
-faio::task<bool> tcp_text_conversion_failure() {
-  auto listener = faio_test::take(faio::net::tcp_listener::bind("127.0.0.1:0"));
-  auto socket = faio_test::take(faio::net::tcp_socket::new_v4());
+faio::Task<bool> tcp_text_conversion_failure() {
+  auto listener = faio_test::take(faio::net::TcpListener::bind("127.0.0.1:0"));
+  auto socket = faio_test::take(faio::net::TcpSocket::new_v4());
   faio_test::take(socket.bind("127.0.0.1:0"));
   const auto fd = socket.fd();
   const auto local = faio_test::take(socket.local_addr());
   bool failed{};
   try {
-    auto pending = std::move(socket).connect(throwing_endpoint_text{});
+    auto pending = std::move(socket).connect(ThrowingEndpointText{});
   } catch (const std::runtime_error&) {
     failed = true;
   }
@@ -270,19 +271,19 @@ faio::task<bool> tcp_text_conversion_failure() {
 }
 
 /** @brief 三种连接入口把非法文本转换成相同的结果错误。 */
-faio::task<bool> rejected_string_connections() {
+faio::Task<bool> rejected_string_connections() {
   using namespace std::string_view_literals;
-  auto datagram = faio_test::take(faio::net::udp_socket::bind("127.0.0.1:0"));
+  auto datagram = faio_test::take(faio::net::UdpSocket::bind("127.0.0.1:0"));
   for (const auto text : {""sv,
                           "127.0.0.1"sv,
                           ":80"sv,
                           "[::1]80"sv,
                           "127.0.0.1:65536"sv,
                           "127.0.0.1:80\0ignored"sv}) {
-    auto stream = co_await faio::net::tcp_stream::connect(text);
+    auto stream = co_await faio::net::TcpStream::connect(text);
     auto udp = co_await datagram.connect(text);
     auto configured =
-        co_await std::move(faio_test::take(faio::net::tcp_socket::new_v4())).connect(text);
+        co_await std::move(faio_test::take(faio::net::TcpSocket::new_v4())).connect(text);
     if (stream || udp || configured || stream.error().value() != EINVAL
         || udp.error().value() != EINVAL || configured.error().value() != EINVAL)
       co_return false;
@@ -290,55 +291,55 @@ faio::task<bool> rejected_string_connections() {
   co_return true;
 }
 
-static_assert(std::is_same_v<decltype(faio::net::tcp_listener::bind("127.0.0.1:0")),
-                             faio::expected<faio::net::tcp_listener>>);
-static_assert(std::is_same_v<decltype(faio::net::udp_socket::bind("127.0.0.1:0")),
-                             faio::expected<faio::net::udp_socket>>);
-static_assert(std::is_same_v<decltype(faio::net::tcp_stream::connect("localhost:80")),
-                             faio::task<faio::expected<faio::net::tcp_stream>>>);
-static_assert(requires(std::span<const faio::net::endpoint> addresses,
-                       faio::net::host_port host,
-                       faio::io::io_context context) {
-  faio::net::tcp_listener::bind(addresses, context);
-  faio::net::udp_socket::bind(addresses, context);
-  faio::net::tcp_stream::connect(addresses, context);
-  faio::net::tcp_listener::bind(context, host);
-  faio::net::udp_socket::bind(context, host);
-  faio::net::tcp_stream::connect(host, context);
+static_assert(std::is_same_v<decltype(faio::net::TcpListener::bind("127.0.0.1:0")),
+                             faio::Expected<faio::net::TcpListener>>);
+static_assert(std::is_same_v<decltype(faio::net::UdpSocket::bind("127.0.0.1:0")),
+                             faio::Expected<faio::net::UdpSocket>>);
+static_assert(std::is_same_v<decltype(faio::net::TcpStream::connect("localhost:80")),
+                             faio::Task<faio::Expected<faio::net::TcpStream>>>);
+static_assert(requires(std::span<const faio::net::Endpoint> addresses,
+                       faio::net::HostPort host,
+                       faio::io::IoContext context) {
+  faio::net::TcpListener::bind(addresses, context);
+  faio::net::UdpSocket::bind(addresses, context);
+  faio::net::TcpStream::connect(addresses, context);
+  faio::net::TcpListener::bind(context, host);
+  faio::net::UdpSocket::bind(context, host);
+  faio::net::TcpStream::connect(host, context);
 });
 }  // namespace
 
 /** @brief 数字地址支持 IPv4、IPv6，并拒绝主机名。 */
 TEST(Net, Addresses) {
-  const auto ipv4 = faio::net::endpoint::parse("127.0.0.1", 8080);
+  const auto ipv4 = faio::net::Endpoint::parse("127.0.0.1", 8080);
   ASSERT_TRUE(ipv4);
   EXPECT_TRUE(ipv4->is_ipv4());
   EXPECT_EQ(ipv4->port(), 8080);
-  const auto ipv6 = faio::net::endpoint::parse("::1", 9000);
+  const auto ipv6 = faio::net::Endpoint::parse("::1", 9000);
   ASSERT_TRUE(ipv6);
   EXPECT_TRUE(ipv6->is_ipv6());
   EXPECT_EQ(ipv6->port(), 9000);
-  EXPECT_FALSE(faio::net::endpoint::parse("localhost", 80));
+  EXPECT_FALSE(faio::net::Endpoint::parse("localhost", 80));
 }
 
 /** @brief 字面量在编译期校验格式，并构造完整的 IPv4 或 IPv6 端点。 */
 TEST(Net, FromStringLiterals) {
-  const auto ipv4 = faio::net::endpoint::from_string("127.0.0.1:8080");
+  const auto ipv4 = faio::net::Endpoint::from_string("127.0.0.1:8080");
   ASSERT_TRUE(ipv4);
-  EXPECT_EQ(*ipv4, (faio::net::endpoint{faio::net::ipv4_addr{127, 0, 0, 1}, 8080}));
+  EXPECT_EQ(*ipv4, (faio::net::Endpoint{faio::net::Ipv4Addr{127, 0, 0, 1}, 8080}));
 
-  const auto ipv6 = faio::net::endpoint::from_string("[::1]:9000");
+  const auto ipv6 = faio::net::Endpoint::from_string("[::1]:9000");
   ASSERT_TRUE(ipv6);
   EXPECT_TRUE(ipv6->is_ipv6());
   EXPECT_EQ(ipv6->port(), 9000);
-  EXPECT_TRUE(std::get<faio::net::ipv6_addr>(ipv6->ip()).is_loopback());
+  EXPECT_TRUE(std::get<faio::net::Ipv6Addr>(ipv6->ip()).is_loopback());
 
-  const auto scoped = faio::net::endpoint::from_string("[fe80::1%3]:5353");
+  const auto scoped = faio::net::Endpoint::from_string("[fe80::1%3]:5353");
   ASSERT_TRUE(scoped);
   EXPECT_EQ(scoped->scope_id(), 3u);
   EXPECT_EQ(scoped->to_string(), "[fe80::1%3]:5353");
 
-  const auto mapped = faio::net::endpoint::from_string("[::ffff:192.0.2.1]:443");
+  const auto mapped = faio::net::Endpoint::from_string("[::ffff:192.0.2.1]:443");
   ASSERT_TRUE(mapped);
   EXPECT_TRUE(mapped->is_ipv6());
   EXPECT_EQ(mapped->port(), 443);
@@ -346,15 +347,15 @@ TEST(Net, FromStringLiterals) {
 
 /** @brief 端口允许零和 65535，IPv6 支持完整八组地址。 */
 TEST(Net, FromStringBoundaries) {
-  const auto zero = faio::net::endpoint::from_string("0.0.0.0:0");
+  const auto zero = faio::net::Endpoint::from_string("0.0.0.0:0");
   ASSERT_TRUE(zero);
   EXPECT_EQ(zero->port(), 0);
 
-  const auto maximum = faio::net::endpoint::from_string("255.255.255.255:65535");
+  const auto maximum = faio::net::Endpoint::from_string("255.255.255.255:65535");
   ASSERT_TRUE(maximum);
   EXPECT_EQ(maximum->port(), 65535);
 
-  const auto full = faio::net::endpoint::from_string("[1:2:3:4:5:6:7:8]:65535");
+  const auto full = faio::net::Endpoint::from_string("[1:2:3:4:5:6:7:8]:65535");
   ASSERT_TRUE(full);
   EXPECT_EQ(full->to_string(), "[1:2:3:4:5:6:7:8]:65535");
 }
@@ -362,23 +363,23 @@ TEST(Net, FromStringBoundaries) {
 /** @brief 动态字符串、指针和非 NUL 结尾的视图使用运行时解析。 */
 TEST(Net, FromStringRuntime) {
   const std::string endpoint{"127.0.0.1:8080"};
-  const auto owned = faio::net::endpoint::from_string(endpoint);
+  const auto owned = faio::net::Endpoint::from_string(endpoint);
   ASSERT_TRUE(owned);
   EXPECT_EQ(owned->to_string(), endpoint);
 
   const char* pointer = endpoint.c_str();
-  const auto borrowed = faio::net::endpoint::from_string(pointer);
+  const auto borrowed = faio::net::Endpoint::from_string(pointer);
   ASSERT_TRUE(borrowed);
   EXPECT_EQ(*borrowed, *owned);
 
   const std::string suffixed{endpoint + "/trailing"};
   const auto view =
-      faio::net::endpoint::from_string(std::string_view{suffixed}.substr(0, endpoint.size()));
+      faio::net::Endpoint::from_string(std::string_view{suffixed}.substr(0, endpoint.size()));
   ASSERT_TRUE(view);
   EXPECT_EQ(*view, *owned);
 
   char buffer[]{"[::1]:9000"};
-  const auto buffered = faio::net::endpoint::from_string(std::string_view{buffer});
+  const auto buffered = faio::net::Endpoint::from_string(std::string_view{buffer});
   ASSERT_TRUE(buffered);
   EXPECT_EQ(buffered->to_string(), "[::1]:9000");
 }
@@ -411,7 +412,7 @@ TEST(Net, FromStringRejectsInvalidRuntimeInput) {
                               "127.0.0.1\0:80"sv,
                               "127.0.0.1:80\0"sv}) {
     SCOPED_TRACE(std::string{endpoint});
-    const auto result = faio::net::endpoint::from_string(endpoint);
+    const auto result = faio::net::Endpoint::from_string(endpoint);
     ASSERT_FALSE(result);
     EXPECT_EQ(result.error().value(), EINVAL);
   }
@@ -420,40 +421,40 @@ TEST(Net, FromStringRejectsInvalidRuntimeInput) {
 /** @brief TCP 连接完成回显与写方向关闭。 */
 TEST(Net, Tcp) {
   for (const auto workers : {1u, 2u}) {
-    const auto config = faio::config_builder{}.set_num_workers(workers).build();
-    faio::runtime::detail::runtime_context context{config};
+    const auto config = faio::ConfigBuilder{}.set_num_workers(workers).build();
+    faio::runtime::detail::RuntimeContext context{config};
     EXPECT_TRUE(context.block_on(tcp_roundtrip()));
   }
 }
 
 /** @brief UDP 连接传输普通数据报与空数据报。 */
 TEST(Net, Udp) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(udp_roundtrip()));
 }
 
 /** @brief 单个或多个 worker 下的连续短读均保留窥视、数据与 EOF 语义。 */
 TEST(Net, StreamShortReads) {
-  for (const auto mode : {faio::runtime::mode::CURRENT_THREAD, faio::runtime::mode::MULTI_THREAD}) {
-    faio::runtime::detail::runtime_context context{faio_test::config(mode)};
+  for (const auto mode : {faio::runtime::Mode::CURRENT_THREAD, faio::runtime::Mode::MULTI_THREAD}) {
+    faio::runtime::detail::RuntimeContext context{faio_test::config(mode)};
     EXPECT_TRUE(context.block_on(stream_short_reads()));
   }
 }
 
 /** @brief 单线程 TCP 读取消及超时后仍可继续接收。 */
 TEST(Net, CurrentThreadReadAfterCancelAndTimeout) {
-  faio::runtime::detail::runtime_context context{
-      faio_test::config(faio::runtime::mode::CURRENT_THREAD)};
+  faio::runtime::detail::RuntimeContext context{
+      faio_test::config(faio::runtime::Mode::CURRENT_THREAD)};
   EXPECT_TRUE(context.block_on(read_after_cancel_and_timeout()));
 }
 
 TEST(Net, StringBindings) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(faio_test::take(context.block_on(string_bindings(false))));
 }
 
 TEST(Net, StringBindingsIPv6) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   const auto result = context.block_on(string_bindings(true));
   if (!result
       && (result.error().value() == EAFNOSUPPORT || result.error().value() == EADDRNOTAVAIL))
@@ -471,44 +472,44 @@ TEST(Net, StringBindingsRejectInvalidNumericEndpoints) {
                           "127.0.0.1:65536"sv,
                           "127.0.0.1:80\0ignored"sv}) {
     SCOPED_TRACE(std::string{text});
-    const auto listener = faio::net::tcp_listener::bind(text);
-    const auto datagram = faio::net::udp_socket::bind(text);
+    const auto listener = faio::net::TcpListener::bind(text);
+    const auto datagram = faio::net::UdpSocket::bind(text);
     ASSERT_FALSE(listener);
     ASSERT_FALSE(datagram);
     EXPECT_EQ(listener.error().value(), EINVAL);
     EXPECT_EQ(datagram.error().value(), EINVAL);
   }
-  const auto literal = faio::net::tcp_listener::bind("127.0.0.1:80\0ignored");
+  const auto literal = faio::net::TcpListener::bind("127.0.0.1:80\0ignored");
   ASSERT_FALSE(literal);
   EXPECT_EQ(literal.error().value(), EINVAL);
 }
 
 TEST(Net, TcpStringConnectionsOwnInputBeforeFirstResume) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(tcp_string_connections()));
 }
 
 TEST(Net, UdpStringConnectionsOwnInputAndResources) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(udp_string_connections()));
 }
 
 TEST(Net, TcpTextConversionFailurePreservesConfiguredSocket) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(tcp_text_conversion_failure()));
 }
 
 TEST(Net, StringConnectionsRejectMalformedEndpoints) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(rejected_string_connections()));
 }
 
 #if !defined(_WIN32)
 namespace {
-faio::task<bool> stream_strings(const faio_test::temporary_directory& directory) {
-  const auto context = faio::io::io_context::current();
-  const auto path = directory.path("stream.sock");
-  auto listener = faio_test::take(faio::net::unix::unix_listener::bind(context, path, 8));
+faio::Task<bool> stream_strings(const faio_test::TemporaryDirectory& directory) {
+  const auto context = faio::io::IoContext::current();
+  const auto path = directory.path("a");
+  auto listener = faio_test::take(faio::net::unix::UnixListener::bind(context, path, 8));
   const auto endpoint = faio_test::take(listener.local_addr());
   if (endpoint.path() != path)
     co_return false;
@@ -518,9 +519,9 @@ faio::task<bool> stream_strings(const faio_test::temporary_directory& directory)
       std::string temporary = path;
       temporary.reserve(128);
       if (!configured)
-        return faio::net::unix::unix_stream::connect(std::string_view{temporary}, context);
-      auto socket = faio_test::take(faio::net::unix::unix_socket::stream(context));
-      faio_test::take(socket.bind(directory.path("client.sock")));
+        return faio::net::unix::UnixStream::connect(std::string_view{temporary}, context);
+      auto socket = faio_test::take(faio::net::unix::UnixSocket::stream(context));
+      faio_test::take(socket.bind(directory.path("b")));
       return std::move(socket).connect(std::string_view{temporary});
     }();
     auto client = faio_test::take(co_await std::move(pending));
@@ -538,12 +539,11 @@ faio::task<bool> stream_strings(const faio_test::temporary_directory& directory)
   co_return true;
 }
 
-faio::task<bool> datagram_strings(const faio_test::temporary_directory& directory) {
-  const auto context = faio::io::io_context::current();
-  const auto receiver_path = directory.path("receiver.sock");
-  auto receiver = faio_test::take(faio::net::unix::unix_datagram::bind(receiver_path, context));
-  auto sender =
-      faio_test::take(faio::net::unix::unix_datagram::bind(context, directory.path("sender.sock")));
+faio::Task<bool> datagram_strings(const faio_test::TemporaryDirectory& directory) {
+  const auto context = faio::io::IoContext::current();
+  const auto receiver_path = directory.path("a");
+  auto receiver = faio_test::take(faio::net::unix::UnixDatagram::bind(receiver_path, context));
+  auto sender = faio_test::take(faio::net::unix::UnixDatagram::bind(context, directory.path("b")));
   auto pending = [&] {
     std::string temporary = receiver_path;
     temporary.reserve(128);
@@ -558,8 +558,7 @@ faio::task<bool> datagram_strings(const faio_test::temporary_directory& director
   if (received.first != payload.size() || bytes != payload)
     co_return false;
   auto owned = [&] {
-    auto socket =
-        faio_test::take(faio::net::unix::unix_datagram::bind(directory.path("owned.sock")));
+    auto socket = faio_test::take(faio::net::unix::UnixDatagram::bind(directory.path("c")));
     return socket.connect(receiver_path);
   }();
   faio_test::take(co_await std::move(owned));
@@ -567,12 +566,12 @@ faio::task<bool> datagram_strings(const faio_test::temporary_directory& director
 }
 
 /** @brief 已排队的原生对端先断开，accept 仍交付 EOF 流且监听器可继续工作。 */
-faio::task<bool> disconnected_native_peer(const faio_test::temporary_directory& directory) {
-  const auto path = directory.path("disconnected.sock");
-  auto listener = faio_test::take(faio::net::unix::unix_listener::bind(path));
+faio::Task<bool> disconnected_native_peer(const faio_test::TemporaryDirectory& directory) {
+  const auto path = directory.path("a");
+  auto listener = faio_test::take(faio::net::unix::UnixListener::bind(path));
   const auto address = faio_test::take(listener.local_addr());
   {
-    faio::net::owned_native_socket peer{::socket(AF_UNIX, SOCK_STREAM, 0)};
+    faio::net::OwnedNativeSocket peer{::socket(AF_UNIX, SOCK_STREAM, 0)};
     if (peer.get() < 0 || ::connect(peer.get(), address.sockaddr(), address.length()) != 0)
       throw std::runtime_error("native Unix peer connection failed");
   }
@@ -586,7 +585,7 @@ faio::task<bool> disconnected_native_peer(const faio_test::temporary_directory& 
   if (eof != 0)
     co_return false;
 
-  auto client = faio_test::take(co_await faio::net::unix::unix_stream::connect(path));
+  auto client = faio_test::take(co_await faio::net::unix::UnixStream::connect(path));
   auto accepted = faio_test::take(co_await listener.accept());
   const std::array<char, 4> payload{'n', 'e', 'x', 't'};
   faio_test::take(co_await client.write_all(payload));
@@ -597,16 +596,16 @@ faio::task<bool> disconnected_native_peer(const faio_test::temporary_directory& 
   co_return bytes == payload;
 }
 
-faio::task<bool> rejected_strings() {
+faio::Task<bool> rejected_strings() {
   using namespace std::string_view_literals;
-  auto socket = faio_test::take(faio::net::unix::unix_socket::stream());
-  auto datagram = faio_test::take(faio::net::unix::unix_datagram::unbound());
+  auto socket = faio_test::take(faio::net::unix::UnixSocket::stream());
+  auto datagram = faio_test::take(faio::net::unix::UnixDatagram::unbound());
   const std::string oversized(512, 'x');
   for (const auto text : {""sv, "/tmp/faio\0ignored"sv, std::string_view{oversized}}) {
-    const auto listener = faio::net::unix::unix_listener::bind(text);
-    const auto bound = faio::net::unix::unix_datagram::bind(text);
+    const auto listener = faio::net::unix::UnixListener::bind(text);
+    const auto bound = faio::net::unix::UnixDatagram::bind(text);
     const auto configured = socket.bind(text);
-    const auto stream = co_await faio::net::unix::unix_stream::connect(text);
+    const auto stream = co_await faio::net::unix::UnixStream::connect(text);
     const auto connected = co_await datagram.connect(text);
     if (listener || bound || configured || stream || connected || listener.error().value() != EINVAL
         || bound.error().value() != EINVAL || configured.error().value() != EINVAL
@@ -616,20 +615,20 @@ faio::task<bool> rejected_strings() {
   co_return true;
 }
 
-static_assert(std::is_same_v<decltype(faio::net::unix::unix_listener::bind("/tmp/faio.sock")),
-                             faio::expected<faio::net::unix::unix_listener>>);
-static_assert(std::is_same_v<decltype(faio::net::unix::unix_stream::connect("/tmp/faio.sock")),
-                             faio::task<faio::expected<faio::net::unix::unix_stream>>>);
+static_assert(std::is_same_v<decltype(faio::net::unix::UnixListener::bind("/tmp/faio.sock")),
+                             faio::Expected<faio::net::unix::UnixListener>>);
+static_assert(std::is_same_v<decltype(faio::net::unix::UnixStream::connect("/tmp/faio.sock")),
+                             faio::Task<faio::Expected<faio::net::unix::UnixStream>>>);
 }  // namespace
 
 TEST(UnixNet, EndpointValues) {
-  const faio::net::unix::endpoint unnamed;
+  const faio::net::unix::Endpoint unnamed;
   EXPECT_TRUE(unnamed.is_unnamed());
-  const auto path = faio::net::unix::endpoint::parse("/tmp/faio-endpoint.sock");
+  const auto path = faio::net::unix::Endpoint::parse("/tmp/faio-endpoint.sock");
   ASSERT_TRUE(path);
   EXPECT_EQ(path->path(), "/tmp/faio-endpoint.sock");
-  EXPECT_EQ(*path, faio::net::unix::endpoint::pathname(path->path()).value());
-  const auto abstract = faio::net::unix::endpoint::abstract(std::string_view{"a\0b", 3});
+  EXPECT_EQ(*path, faio::net::unix::Endpoint::pathname(path->path()).value());
+  const auto abstract = faio::net::unix::Endpoint::abstract(std::string_view{"a\0b", 3});
 #if defined(__linux__)
   ASSERT_TRUE(abstract);
   EXPECT_TRUE(abstract->is_abstract());
@@ -641,27 +640,27 @@ TEST(UnixNet, EndpointValues) {
 }
 
 TEST(UnixNet, StreamStringsOwnInputAndConfiguredSocket) {
-  faio_test::temporary_directory directory{"/tmp"};
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio_test::TemporaryDirectory directory;
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(stream_strings(directory)));
 }
 
 TEST(UnixNet, DatagramStringsOwnInputAndSocketLease) {
-  faio_test::temporary_directory directory{"/tmp"};
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio_test::TemporaryDirectory directory;
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(datagram_strings(directory)));
 }
 
 TEST(UnixNet, DisconnectedNativePeerDoesNotBreakListener) {
-  faio_test::temporary_directory directory{"/tmp"};
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio_test::TemporaryDirectory directory;
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(disconnected_native_peer(directory)));
 }
 
 TEST(UnixNet, StringInterfacesRejectInvalidPaths) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(rejected_strings()));
-  EXPECT_FALSE(faio::net::unix::unix_listener::bind("/tmp/faio\0ignored"));
-  EXPECT_FALSE(faio::net::unix::unix_datagram::bind("/tmp/faio\0ignored"));
+  EXPECT_FALSE(faio::net::unix::UnixListener::bind("/tmp/faio\0ignored"));
+  EXPECT_FALSE(faio::net::unix::UnixDatagram::bind("/tmp/faio\0ignored"));
 }
 #endif

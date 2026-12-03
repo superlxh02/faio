@@ -38,7 +38,7 @@
   <text x="66" y="60" font-size="15" font-weight="700" fill="#33406b">使用面 · 你写下的代码</text>
   <g font-size="13.5" fill="#ffffff" text-anchor="middle">
     <rect x="66" y="76" width="160" height="62" rx="10" fill="url(#gUser)"/>
-    <text x="146" y="103" font-weight="700">faio::task&lt;T&gt;</text>
+    <text x="146" y="103" font-weight="700">faio::Task&lt;T&gt;</text>
     <text x="146" y="122" font-size="11.5" fill="#e8edff">协程任务</text>
 
     <rect x="242" y="76" width="160" height="62" rx="10" fill="url(#gUser)"/>

@@ -10,7 +10,7 @@
 namespace faio::io {
 /**  @brief 读取固定宽度整数；字节序转换采用 C++23 std::byteswap。 */
 template <std::integral Integer, borrowed_async_reader Reader>
-task<expected<Integer>> read_integer(Reader& reader, std::endian order = std::endian::big) {
+Task<Expected<Integer>> read_integer(Reader& reader, std::endian order = std::endian::big) {
   std::array<char, sizeof(Integer)> bytes;
   auto result = co_await read_exact(reader, bytes);
   if (!result)
@@ -24,7 +24,7 @@ task<expected<Integer>> read_integer(Reader& reader, std::endian order = std::en
 
 /** @brief 按指定字节序写入整数。 */
 template <std::integral Integer, borrowed_async_writer Writer>
-task<expected<void>> write_integer(Writer& writer,
+Task<Expected<void>> write_integer(Writer& writer,
                                    Integer value,
                                    std::endian order = std::endian::big) {
   if (sizeof(Integer) > 1 && order != std::endian::native)

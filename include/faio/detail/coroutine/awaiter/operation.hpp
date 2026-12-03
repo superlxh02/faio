@@ -14,11 +14,11 @@ namespace faio {
 namespace detail {
 /** @brief 自定义等待器的结果与生命周期状态。 */
 template <class Operation>
-struct custom_awaiter_state;
+class CustomAwaiterState;
 
 /** @brief 自定义等待器的完成通知入口。 */
 template <class Operation, class S>
-class awaiter_completion;
+class AwaiterCompletion;
 }  // namespace detail
 
 /**
@@ -36,7 +36,7 @@ concept await_operation_for =
 template <class Operation>
 concept await_operation = await_operation_for<
     std::remove_cvref_t<Operation>,
-    detail::awaiter_completion<std::remove_cvref_t<Operation>, default_scheduler>>;
+    detail::AwaiterCompletion<std::remove_cvref_t<Operation>, DefaultScheduler>>;
 
 }  // namespace faio
 

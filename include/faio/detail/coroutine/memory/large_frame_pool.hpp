@@ -39,7 +39,8 @@ namespace faio::detail {
 inline constexpr std::size_t large_frame_pool_min_frame_bytes = 1024 * 1024;
 
 /**  @brief 普通匿名页源；不修改线程或进程的内存策略，不保证 NUMA 放置位置。 */
-struct native_large_frame_page_source {
+class NativeLargeFramePageSource {
+ public:
   /** @brief 返回实际基础页大小；后端不可用返回零并保存原因。 */
   static std::size_t page_size() noexcept {
 #if defined(__unix__) || defined(__APPLE__)
@@ -89,37 +90,38 @@ concept large_frame_page_source = requires(std::size_t bytes, void* memory) {
 };
 
 /**  @brief 低频诊断快照；空闲映射限额不限制活动映射、后备分配或进程 RSS。 */
-struct large_frame_pool_statistics {
-  std::size_t idle_limit_bytes{};
-  std::size_t idle_mapped_bytes{};
-  std::size_t active_mapped_bytes{};
-  std::size_t live_extents{};
-  std::uint64_t map_attempts{};
-  std::uint64_t successful_maps{};
-  std::uint64_t unmaps{};
-  std::uint64_t reuse_hits{};
-  std::uint64_t publications{};
-  std::uint64_t late_returns{};
-  std::uint64_t fallback_requests{};
-  int last_backend_error{};
-  bool retiring{};
+struct large_frame_pool_statistics_t {
+ public:
+  std::size_t idle_limit_bytes_{};
+  std::size_t idle_mapped_bytes_{};
+  std::size_t active_mapped_bytes_{};
+  std::size_t live_extents_{};
+  std::uint64_t map_attempts_{};
+  std::uint64_t successful_maps_{};
+  std::uint64_t unmaps_{};
+  std::uint64_t reuse_hits_{};
+  std::uint64_t publications_{};
+  std::uint64_t late_returns_{};
+  std::uint64_t fallback_requests_{};
+  int last_backend_error_{};
+  bool retiring_{};
 };
 
 /** @brief 大型协程帧分配池。 */
-template <large_frame_page_source page_source_type>
-class basic_large_frame_pool;
+template <large_frame_page_source PageSourceType>
+class BasicLargeFramePool;
 /** @brief 大型帧分配池的共享状态。 */
-template <large_frame_page_source page_source_type>
-struct large_frame_pool_state;
+template <large_frame_page_source PageSourceType>
+class LargeFramePoolState;
 
 /**  @brief 活动期间由单一所有者持有的具体 extent，不借用 runtime、cache 或 TLS 的地址。 */
-template <large_frame_page_source page_source_type>
-class basic_large_frame_extent {
+template <large_frame_page_source PageSourceType>
+class BasicLargeFrameExtent {
  public:
   /** @brief 禁止复制构造大型协程帧内存区。 */
-  basic_large_frame_extent(const basic_large_frame_extent&) = delete;
+  BasicLargeFrameExtent(const BasicLargeFrameExtent&) = delete;
   /** @brief 禁止复制赋值。 */
-  basic_large_frame_extent& operator=(const basic_large_frame_extent&) = delete;
+  BasicLargeFrameExtent& operator=(const BasicLargeFrameExtent&) = delete;
 
   /** @brief 本次分配的帧正文地址；调用者在地址前方的 prefix 区域建立自己的分配头。 */
   void* frame_address() const noexcept { return frame_; }
@@ -140,18 +142,18 @@ class basic_large_frame_extent {
   std::size_t alignment() const noexcept { return alignment_; }
 
  private:
-  friend class basic_large_frame_pool<page_source_type>;
-  friend struct large_frame_pool_state<page_source_type>;
+  friend class BasicLargeFramePool<PageSourceType>;
+  friend class LargeFramePoolState<PageSourceType>;
 
   /** @brief 构造大型协程帧内存区。 */
-  explicit basic_large_frame_extent(large_frame_pool_state<page_source_type>* owner) noexcept
+  explicit BasicLargeFrameExtent(LargeFramePoolState<PageSourceType>* owner) noexcept
       : owner_(owner) {}
 
   /** @brief 销毁大型协程帧内存区。 */
-  ~basic_large_frame_extent() = default;
+  ~BasicLargeFrameExtent() = default;
 
-  large_frame_pool_state<page_source_type>* owner_;
-  basic_large_frame_extent* next_{};
+  LargeFramePoolState<PageSourceType>* owner_;
+  BasicLargeFrameExtent* next_{};
   void* mapping_{};
   void* frame_{};
   std::size_t mapping_bytes_{};
@@ -177,62 +179,62 @@ inline void unpoison_large_frame_mapping([[maybe_unused]] void* memory,
 }
 
 /**  @brief 地址稳定的接收端，由 runtime anchor、各 extent 的引用和临时 publisher guard 共同持有。 */
-template <large_frame_page_source page_source_type>
-struct large_frame_pool_state {
-  using extent = basic_large_frame_extent<page_source_type>;
+template <large_frame_page_source PageSourceType>
+class LargeFramePoolState {
+ public:
+  using Extent = BasicLargeFrameExtent<PageSourceType>;
 
   /** @brief 构造大型帧分配池的共享状态。 */
-  explicit large_frame_pool_state(std::size_t limit) noexcept : idle_limit(limit) {}
+  explicit LargeFramePoolState(std::size_t limit) noexcept : idle_limit_(limit) {}
 
   /** @brief 禁止复制构造大型帧分配池的共享状态。 */
-  large_frame_pool_state(const large_frame_pool_state&) = delete;
+  LargeFramePoolState(const LargeFramePoolState&) = delete;
   /** @brief 禁止复制赋值。 */
-  large_frame_pool_state& operator=(const large_frame_pool_state&) = delete;
+  LargeFramePoolState& operator=(const LargeFramePoolState&) = delete;
 
   /** @brief 销毁大型帧分配池的共享状态。 */
-  ~large_frame_pool_state() { assert(idle == nullptr && active_bytes == 0); }
+  ~LargeFramePoolState() { assert(idle_ == nullptr && active_bytes_ == 0); }
 
   /** @brief 增加共享生命周期引用。 */
-  void add_reference() noexcept { references.fetch_add(1, std::memory_order_relaxed); }
+  void add_reference() noexcept { references_.fetch_add(1, std::memory_order_relaxed); }
 
   /** @brief 归还共享生命周期引用。 */
   void release_reference() noexcept {
-    if (references.fetch_sub(1, std::memory_order_acq_rel) == 1)
+    if (references_.fetch_sub(1, std::memory_order_acq_rel) == 1)
       delete this;
   }
 
   /**  @brief 独立 guard 不随节点发布而转移；析构时不再访问其他 state 字段。 */
-  struct guard {
+  class Guard {
+   public:
     /** @brief 持有页池共享状态的生命周期引用。 */
-    explicit guard(large_frame_pool_state* state) noexcept : state_(state) {
-      state_->add_reference();
-    }
+    explicit Guard(LargeFramePoolState* state) noexcept : state_(state) { state_->add_reference(); }
 
     /** @brief 禁止复制页池共享状态的生命周期守卫。 */
-    guard(const guard&) = delete;
+    Guard(const Guard&) = delete;
     /** @brief 禁止复制赋值。 */
-    guard& operator=(const guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
 
     /** @brief 释放页池共享状态的生命周期引用。 */
-    ~guard() { state_->release_reference(); }
+    ~Guard() { state_->release_reference(); }
 
-    large_frame_pool_state* state_;
+    LargeFramePoolState* state_;
   };
 
   /**  @brief 查找并取走键完全匹配的空闲映射；映射外的元数据在 mutex 保护下发布。 */
-  extent* acquire_idle(std::size_t request, std::size_t alignment) noexcept {
-    std::lock_guard lock{mutex};
-    if (retiring)
+  Extent* acquire_idle(std::size_t request, std::size_t alignment) noexcept {
+    std::lock_guard lock{mutex_};
+    if (retiring_)
       return nullptr;
-    auto** entry = &idle;
+    auto** entry = &idle_;
     while (*entry) {
       auto* current = *entry;
       if (current->request_bytes_ == request && current->alignment_ == alignment) {
         *entry = current->next_;
         current->next_ = nullptr;
-        idle_bytes -= current->mapping_bytes_;
-        active_bytes += current->mapping_bytes_;
-        ++reuse_hits;
+        idle_bytes_ -= current->mapping_bytes_;
+        active_bytes_ += current->mapping_bytes_;
+        ++reuse_hits_;
         return current;
       }
       entry = &current->next_;
@@ -241,11 +243,11 @@ struct large_frame_pool_state {
   }
 
   /**  @brief 映射慢路径不持有接收锁；extent 自身的引用保证 map 与池关闭交错发生时状态仍然有效。 */
-  extent* map_new(std::size_t mapped,
+  Extent* map_new(std::size_t mapped,
                   std::size_t request,
                   std::size_t alignment,
                   int& failure) noexcept {
-    auto* current = new (std::nothrow) extent(this);
+    auto* current = new (std::nothrow) Extent(this);
     if (!current) {
       failure = static_cast<int>(std::errc::not_enough_memory);
       return nullptr;
@@ -253,19 +255,19 @@ struct large_frame_pool_state {
     add_reference();
     bool closed{};
     {
-      std::lock_guard lock{mutex};
-      closed = retiring;
+      std::lock_guard lock{mutex_};
+      closed = retiring_;
       if (!closed)
-        ++map_attempts;
+        ++map_attempts_;
     }
     if (closed) {
       delete current;
       release_reference();
       return nullptr;
     }
-    current->mapping_ = page_source_type::map(mapped);
+    current->mapping_ = PageSourceType::map(mapped);
     if (!current->mapping_) {
-      failure = page_source_type::last_error();
+      failure = PageSourceType::last_error();
       if (!failure)
         failure = static_cast<int>(std::errc::not_enough_memory);
       delete current;
@@ -277,18 +279,18 @@ struct large_frame_pool_state {
     current->alignment_ = alignment;
     bool accepted{};
     {
-      std::lock_guard lock{mutex};
-      ++successful_maps;
-      if (!retiring) {
-        active_bytes += mapped;
-        ++live_extents;
+      std::lock_guard lock{mutex_};
+      ++successful_maps_;
+      if (!retiring_) {
+        active_bytes_ += mapped;
+        ++live_extents_;
         accepted = true;
       } else {
-        ++unmaps;
+        ++unmaps_;
       }
     }
     if (!accepted) {
-      page_source_type::unmap(current->mapping_, mapped);
+      PageSourceType::unmap(current->mapping_, mapped);
       delete current;
       release_reference();
       return nullptr;
@@ -297,40 +299,40 @@ struct large_frame_pool_state {
   }
 
   /**  @brief 协程完整销毁后归还唯一租约，不保留运行时或缓存的任何借用地址。 */
-  static void publish(extent* current) noexcept {
+  static void publish(Extent* current) noexcept {
     auto* home = current->owner_;
-    guard publisher{home};
+    Guard publisher{home};
     const auto bytes = current->mapping_bytes_;
     poison_large_frame_mapping(current->mapping_, bytes);
     if constexpr (requires {
-                    { page_source_type::before_publish_lock() } noexcept -> std::same_as<void>;
+                    { PageSourceType::before_publish_lock() } noexcept -> std::same_as<void>;
                   })
-      page_source_type::before_publish_lock();
+      PageSourceType::before_publish_lock();
     bool cached{};
     {
-      std::lock_guard lock{home->mutex};
-      assert(home->active_bytes >= bytes);
-      home->active_bytes -= bytes;
-      ++home->publications;
-      if (!home->retiring && bytes <= home->idle_limit - home->idle_bytes) {
-        current->next_ = home->idle;
-        home->idle = current;
-        home->idle_bytes += bytes;
+      std::lock_guard lock{home->mutex_};
+      assert(home->active_bytes_ >= bytes);
+      home->active_bytes_ -= bytes;
+      ++home->publications_;
+      if (!home->retiring_ && bytes <= home->idle_limit_ - home->idle_bytes_) {
+        current->next_ = home->idle_;
+        home->idle_ = current;
+        home->idle_bytes_ += bytes;
         cached = true;
       } else {
-        if (home->retiring)
-          ++home->late_returns;
-        --home->live_extents;
-        ++home->unmaps;
+        if (home->retiring_)
+          ++home->late_returns_;
+        --home->live_extents_;
+        ++home->unmaps_;
       }
     }
     if constexpr (requires {
-                    { page_source_type::after_publish_unlock() } noexcept -> std::same_as<void>;
+                    { PageSourceType::after_publish_unlock() } noexcept -> std::same_as<void>;
                   })
-      page_source_type::after_publish_unlock();
+      PageSourceType::after_publish_unlock();
     if (!cached) {
       unpoison_large_frame_mapping(current->mapping_, bytes);
-      page_source_type::unmap(current->mapping_, bytes);
+      PageSourceType::unmap(current->mapping_, bytes);
       delete current;
       home->release_reference();
     }
@@ -338,79 +340,79 @@ struct large_frame_pool_state {
 
   /**  @brief trim 可重复调用；retire 永久关闭当前池实例，此后归还的映射不再进入空闲池。 */
   void detach_idle(bool close) noexcept {
-    extent* detached{};
+    Extent* detached{};
     {
-      std::lock_guard lock{mutex};
+      std::lock_guard lock{mutex_};
       if (close)
-        retiring = true;
-      detached = std::exchange(idle, nullptr);
-      idle_bytes = 0;
+        retiring_ = true;
+      detached = std::exchange(idle_, nullptr);
+      idle_bytes_ = 0;
       for (auto* current = detached; current; current = current->next_) {
-        --live_extents;
-        ++unmaps;
+        --live_extents_;
+        ++unmaps_;
       }
     }
     while (detached) {
       auto* current = detached;
       detached = current->next_;
       unpoison_large_frame_mapping(current->mapping_, current->mapping_bytes_);
-      page_source_type::unmap(current->mapping_, current->mapping_bytes_);
+      PageSourceType::unmap(current->mapping_, current->mapping_bytes_);
       delete current;
       release_reference();
     }
   }
 
   /** @brief 读取当前状态快照。 */
-  large_frame_pool_statistics snapshot() const noexcept {
-    std::lock_guard lock{mutex};
-    return {.idle_limit_bytes = idle_limit,
-            .idle_mapped_bytes = idle_bytes,
-            .active_mapped_bytes = active_bytes,
-            .live_extents = live_extents,
-            .map_attempts = map_attempts,
-            .successful_maps = successful_maps,
-            .unmaps = unmaps,
-            .reuse_hits = reuse_hits,
-            .publications = publications,
-            .late_returns = late_returns,
-            .retiring = retiring};
+  large_frame_pool_statistics_t snapshot() const noexcept {
+    std::lock_guard lock{mutex_};
+    return {.idle_limit_bytes_ = idle_limit_,
+            .idle_mapped_bytes_ = idle_bytes_,
+            .active_mapped_bytes_ = active_bytes_,
+            .live_extents_ = live_extents_,
+            .map_attempts_ = map_attempts_,
+            .successful_maps_ = successful_maps_,
+            .unmaps_ = unmaps_,
+            .reuse_hits_ = reuse_hits_,
+            .publications_ = publications_,
+            .late_returns_ = late_returns_,
+            .retiring_ = retiring_};
   }
 
-  std::atomic<std::size_t> references{1}; /**< 初始引用属于仍存活的 pool 对象 anchor。 */
-  mutable std::mutex mutex;
-  extent* idle{};
-  const std::size_t idle_limit;
-  std::size_t idle_bytes{};
-  std::size_t active_bytes{};
-  std::size_t live_extents{};
-  std::uint64_t map_attempts{};
-  std::uint64_t successful_maps{};
-  std::uint64_t unmaps{};
-  std::uint64_t reuse_hits{};
-  std::uint64_t publications{};
-  std::uint64_t late_returns{};
-  bool retiring{};
+  std::atomic<std::size_t> references_{1}; /**< 初始引用属于仍存活的 pool 对象 anchor。 */
+  mutable std::mutex mutex_;
+  Extent* idle_{};
+  const std::size_t idle_limit_;
+  std::size_t idle_bytes_{};
+  std::size_t active_bytes_{};
+  std::size_t live_extents_{};
+  std::uint64_t map_attempts_{};
+  std::uint64_t successful_maps_{};
+  std::uint64_t unmaps_{};
+  std::uint64_t reuse_hits_{};
+  std::uint64_t publications_{};
+  std::uint64_t late_returns_{};
+  bool retiring_{};
 };
 
 /**  @brief 运行时持有的可选页池；默认预算为零，表示关闭，仅在接纳分配请求时按需创建地址稳定的 state。 */
-template <large_frame_page_source page_source_type = native_large_frame_page_source>
-class basic_large_frame_pool {
+template <large_frame_page_source PageSourceType = NativeLargeFramePageSource>
+class BasicLargeFramePool {
  public:
-  using extent = basic_large_frame_extent<page_source_type>;
-  using state = large_frame_pool_state<page_source_type>;
+  using Extent = BasicLargeFrameExtent<PageSourceType>;
+  using State = LargeFramePoolState<PageSourceType>;
   static constexpr auto minimum_frame_bytes = large_frame_pool_min_frame_bytes;
 
   /** @brief 构造大型协程帧分配池。 */
-  explicit basic_large_frame_pool(std::size_t idle_limit_bytes = 0) noexcept
+  explicit BasicLargeFramePool(std::size_t idle_limit_bytes = 0) noexcept
       : idle_limit_(idle_limit_bytes) {}
 
   /** @brief 禁止复制构造大型协程帧分配池。 */
-  basic_large_frame_pool(const basic_large_frame_pool&) = delete;
+  BasicLargeFramePool(const BasicLargeFramePool&) = delete;
   /** @brief 禁止复制赋值。 */
-  basic_large_frame_pool& operator=(const basic_large_frame_pool&) = delete;
+  BasicLargeFramePool& operator=(const BasicLargeFramePool&) = delete;
 
   /** @brief 销毁大型协程帧分配池。 */
-  ~basic_large_frame_pool() {
+  ~BasicLargeFramePool() {
     retire();
     if (auto* current = state_.exchange(nullptr, std::memory_order_acq_rel))
       current->release_reference();
@@ -422,7 +424,7 @@ class basic_large_frame_pool {
    *          建立自己的 header；prefix 不满足对齐要求时视为无效请求，不自动增加映射填充。
    *          返回后整映射可写，调用方必须恢复原有精确 ASan redzone/payload 边界。
    */
-  extent* try_acquire(std::size_t frame_bytes, std::size_t prefix_bytes, std::size_t alignment) {
+  Extent* try_acquire(std::size_t frame_bytes, std::size_t prefix_bytes, std::size_t alignment) {
     const auto request = checked_request(frame_bytes, prefix_bytes, alignment);
     if (frame_bytes < minimum_frame_bytes || idle_limit_ == 0)
       return nullptr;
@@ -430,9 +432,9 @@ class basic_large_frame_pool {
   }
 
   /**  @brief 唯一所有者在完整销毁协程后归还映射；pool 对象此时可以已被销毁。 */
-  static void release(extent* current) noexcept {
+  static void release(Extent* current) noexcept {
     if (current)
-      state::publish(current);
+      State::publish(current);
   }
 
   /**  @brief 清理当前空闲映射，不影响活动租约，后续仍允许复用。 */
@@ -449,10 +451,10 @@ class basic_large_frame_pool {
   }
 
   /** @brief 取得低频诊断信息；尚未创建 state 时，不会仅为查询而初始化池。 */
-  large_frame_pool_statistics statistics() const noexcept {
+  large_frame_pool_statistics_t statistics() const noexcept {
     auto* current = state_.load(std::memory_order_acquire);
     auto result = current ? current->snapshot()
-                          : large_frame_pool_statistics{.idle_limit_bytes = idle_limit_};
+                          : large_frame_pool_statistics_t{.idle_limit_bytes_ = idle_limit_};
     result.fallback_requests = fallback_requests_.load(std::memory_order_relaxed);
     result.last_backend_error = last_backend_error_.load(std::memory_order_relaxed);
     result.retiring = retired_.load(std::memory_order_acquire);
@@ -475,26 +477,26 @@ class basic_large_frame_pool {
   }
 
   /** @brief 借用共享状态。 */
-  state* get_state() noexcept {
+  State* get_state() noexcept {
     auto* current = state_.load(std::memory_order_acquire);
     if (!current) {
-      auto candidate = std::unique_ptr<state>{new (std::nothrow) state(idle_limit_)};
+      auto candidate = std::unique_ptr<State>{new (std::nothrow) State(idle_limit_)};
       if (!candidate) {
         record_fallback(static_cast<int>(std::errc::not_enough_memory));
         return nullptr;
       }
       current = nullptr;
       if constexpr (requires {
-                      { page_source_type::before_state_publish() } noexcept -> std::same_as<void>;
+                      { PageSourceType::before_state_publish() } noexcept -> std::same_as<void>;
                     })
-        page_source_type::before_state_publish();
+        PageSourceType::before_state_publish();
       if (state_.compare_exchange_strong(
               current, candidate.get(), std::memory_order_seq_cst, std::memory_order_seq_cst))
         current = candidate.release();
       if constexpr (requires {
-                      { page_source_type::after_state_publish() } noexcept -> std::same_as<void>;
+                      { PageSourceType::after_state_publish() } noexcept -> std::same_as<void>;
                     })
-        page_source_type::after_state_publish();
+        PageSourceType::after_state_publish();
     }
     if (retired_.load(std::memory_order_seq_cst))
       current->detach_idle(true);
@@ -502,15 +504,15 @@ class basic_large_frame_pool {
   }
 
   /** @brief 在请求已校验后取得并对齐大帧内存区。 */
-  extent* acquire_checked(std::size_t frame,
+  Extent* acquire_checked(std::size_t frame,
                           std::size_t prefix,
                           std::size_t request,
                           std::size_t alignment) {
     if (retired_.load(std::memory_order_acquire))
       return nullptr;
-    const auto page = page_source_type::page_size();
+    const auto page = PageSourceType::page_size();
     if (page == 0) {
-      record_fallback(page_source_type::last_error());
+      record_fallback(PageSourceType::last_error());
       return nullptr;
     }
     constexpr auto maximum = std::numeric_limits<std::size_t>::max();
@@ -548,14 +550,14 @@ class basic_large_frame_pool {
   }
 
   const std::size_t idle_limit_;
-  std::atomic<state*> state_{};
+  std::atomic<State*> state_{};
   std::atomic<bool> retired_{};
   std::atomic<std::uint64_t> fallback_requests_{};
   std::atomic<int> last_backend_error_{};
 };
 
 /** @brief 实际分配使用具体 native 页源别名，header 保存对应类型的 extent 指针。 */
-using large_frame_pool = basic_large_frame_pool<>;
-using large_frame_extent = large_frame_pool::extent;
+using LargeFramePool = BasicLargeFramePool<>;
+using LargeFrameExtent = LargeFramePool::Extent;
 }  // namespace faio::detail
 #endif

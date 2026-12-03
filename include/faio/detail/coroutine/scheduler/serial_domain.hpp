@@ -12,36 +12,38 @@
 
 namespace faio::experimental {
 /** @brief 串行化整个用户任务。域内任务不得等待自己的域或排在自身之后的工作。 */
-template <class S = default_scheduler>
-class serial_domain {
-  struct control {
-    sync::basic_mutex<S> body;
-    std::mutex admission;
-    ::faio::detail::basic_completion_event<S> drained;
-    std::size_t pending{};
-    bool closed{};
+template <class S = DefaultScheduler>
+class SerialDomain {
+  class Control {
+   public:
+    sync::BasicMutex<S> body_;
+    std::mutex admission_;
+    ::faio::detail::BasicCompletionEvent<S> drained_;
+    std::size_t pending_{};
+    bool closed_{};
 
     /** @brief 关闭接纳后，最后一个调用归还计数时发布排空状态。 */
     void finish() {
       const auto wake = [&] {
-        std::lock_guard lock(admission);
-        return --pending == 0 && closed;
+        std::lock_guard lock(admission_);
+        return --pending_ == 0 && closed_;
       }();
       if (wake)
-        drained.notify();
+        drained_.notify();
     }
   };
 
-  struct ticket {
-    control& owner;
+  class Ticket {
+   public:
+    Control& owner_;
 
-    ~ticket() { owner.finish(); }
+    ~Ticket() { owner_.finish(); }
   };
 
  public:
-  serial_domain() = default;
-  serial_domain(const serial_domain&) = delete;
-  serial_domain& operator=(const serial_domain&) = delete;
+  SerialDomain() = default;
+  SerialDomain(const SerialDomain&) = delete;
+  SerialDomain& operator=(const SerialDomain&) = delete;
 
   /** @brief 同步取得域状态的共享所有权，使惰性任务可以安全地晚于外层对象销毁。 */
   template <class Factory>
@@ -50,45 +52,45 @@ class serial_domain {
   }
 
   /** @brief 关闭接纳，并等待所有已接纳的调用退出。 */
-  task<void, S> close() { return close_owned(owner_); }
+  Task<void, S> close() { return close_owned(owner_); }
 
  private:
   template <class Factory>
-  static auto run_owned(std::shared_ptr<control> owner, Factory factory)
+  static auto run_owned(std::shared_ptr<Control> owner, Factory factory)
       -> std::invoke_result_t<Factory&> {
     using R = typename std::invoke_result_t<Factory&>::value_type;
     {
-      std::lock_guard lock(owner->admission);
-      if (owner->closed)
+      std::lock_guard lock(owner->admission_);
+      if (owner->closed_)
         throw std::logic_error("串行域已关闭");
-      ++owner->pending;
+      ++owner->pending_;
     }
-    const ticket active{*owner};
-    const auto guard = co_await owner->body.scoped_lock();
+    const Ticket active{*owner};
+    const auto guard = co_await owner->body_.scoped_lock();
     if ((co_await this_coro::stop_token()).stop_requested())
-      throw operation_cancelled{};
+      throw OperationCancelled{};
     if constexpr (std::is_void_v<R>)
       co_await std::invoke(factory);
     else
       co_return co_await std::invoke(factory);
   }
 
-  static task<void, S> close_owned(std::shared_ptr<control> owner) {
+  static Task<void, S> close_owned(std::shared_ptr<Control> owner) {
     auto target = ::faio::detail::capture_current_resume_target<S>();
     const auto empty = [&] {
-      std::lock_guard lock(owner->admission);
-      owner->closed = true;
-      return owner->pending == 0;
+      std::lock_guard lock(owner->admission_);
+      owner->closed_ = true;
+      return owner->pending_ == 0;
     }();
     if (empty)
-      owner->drained.notify();
-    co_await owner->drained.wait(std::move(target));
+      owner->drained_.notify();
+    co_await owner->drained_.wait(std::move(target));
   }
 
-  std::shared_ptr<control> owner_ = std::make_shared<control>();
+  std::shared_ptr<Control> owner_ = std::make_shared<Control>();
 };
 }  // namespace faio::experimental
 
 namespace faio {
-using experimental::serial_domain;
+using experimental::SerialDomain;
 }  // namespace faio

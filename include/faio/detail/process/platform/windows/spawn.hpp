@@ -8,26 +8,26 @@
 
 namespace faio::process::detail {
 /** @brief 预留服务容量并打开三路标准流资源，任一步失败均由 RAII 回滚。 */
-inline auto prepare_launch(command_snapshot snapshot) -> expected<prepared_launch> {
-  auto service = process_service::instance();
+inline auto prepare_launch(CommandSnapshot snapshot) -> Expected<PreparedLaunch> {
+  auto service = ProcessService::instance();
   if (!service)
     return std::unexpected{service.error()};
   auto record = (*service)->reserve_record();
   if (!record)
     return std::unexpected{record.error()};
-  prepared_launch result{std::move(snapshot), std::move(*record)};
+  PreparedLaunch result{std::move(snapshot), std::move(*record)};
   const auto& command = result.snapshot_.command();
-  const stdio* slots[] = {&command.get_stdin(), &command.get_stdout(), &command.get_stderr()};
+  const Stdio* slots[] = {&command.get_stdin(), &command.get_stdout(), &command.get_stderr()};
   for (int i{}; i < 3; ++i) {
-    if (slots[i]->kind() == stdio_kind::PIPED) {
-      auto pipe = native_pipe_pair::create(i == 0);
+    if (slots[i]->kind() == StdioKind::PIPED) {
+      auto pipe = NativePipePair::create(i == 0);
       if (!pipe)
         return std::unexpected{pipe.error()};
       result.pipes_[i] = std::move(*pipe);
       result.std_handles_[i] = reinterpret_cast<HANDLE>(result.pipes_[i]->child_native());
       continue;
     }
-    if (slots[i]->kind() == stdio_kind::INHERIT) {
+    if (slots[i]->kind() == StdioKind::INHERIT) {
       const DWORD constants[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
       const auto original = ::GetStdHandle(constants[i]);
       if (original && original != INVALID_HANDLE_VALUE) {
@@ -51,13 +51,13 @@ inline auto prepare_launch(command_snapshot snapshot) -> expected<prepared_launc
     auto path = std::filesystem::path{L"NUL"};
     DWORD access = i == 0 ? GENERIC_READ : GENERIC_WRITE;
     DWORD creation = OPEN_EXISTING;
-    if (slots[i]->kind() == stdio_kind::FILE) {
+    if (slots[i]->kind() == StdioKind::FILE) {
       path = slots[i]->file_path();
       if (path.is_relative())
         path = result.snapshot_.cwd() / path;
       if (i != 0) {
-        creation = *slots[i]->file_mode() == stdio_file_mode::APPEND ? OPEN_ALWAYS : CREATE_ALWAYS;
-        if (*slots[i]->file_mode() == stdio_file_mode::APPEND)
+        creation = *slots[i]->file_mode() == StdioFileMode::APPEND ? OPEN_ALWAYS : CREATE_ALWAYS;
+        if (*slots[i]->file_mode() == StdioFileMode::APPEND)
           access = FILE_APPEND_DATA;
       }
     }
@@ -72,11 +72,11 @@ inline auto prepare_launch(command_snapshot snapshot) -> expected<prepared_launc
     if (file == INVALID_HANDLE_VALUE)
       return std::unexpected{io::windows::make_windows_error(::GetLastError())};
     result.child_handles_[i].reset(file);
-    if (slots[i]->kind() == stdio_kind::FILE) {
+    if (slots[i]->kind() == StdioKind::FILE) {
       BY_HANDLE_FILE_INFORMATION info{};
       if (::GetFileType(file) != FILE_TYPE_DISK || !::GetFileInformationByHandle(file, &info)
           || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-        return std::unexpected{process_error(errc::UNSUPPORTED_STDIO)};
+        return std::unexpected{process_error(Errc::UNSUPPORTED_STDIO)};
     }
     result.std_handles_[i] = file;
   }
@@ -84,7 +84,7 @@ inline auto prepare_launch(command_snapshot snapshot) -> expected<prepared_launc
 }
 
 /** @brief 用固定快照执行原生创建，并将进程标识写入预留记录。 */
-inline auto launch_native(prepared_launch& prepared) -> expected<native_process> {
+inline auto launch_native(PreparedLaunch& prepared) -> Expected<NativeProcess> {
   std::vector<wchar_t> environment;
   for (const auto& item : prepared.snapshot_.environment_entries()) {
     environment.insert(environment.end(), item.begin(), item.end());
@@ -111,11 +111,12 @@ inline auto launch_native(prepared_launch& prepared) -> expected<native_process>
   if (!::InitializeProcThreadAttributeList(attributes, 1, 0, &bytes))
     return std::unexpected{io::windows::make_windows_error(::GetLastError())};
 
-  struct attribute_owner {
-    LPPROC_THREAD_ATTRIBUTE_LIST list; /**< 已初始化的属性表，内存由外层 storage 保持有效。 */
+  class AttributeOwner {
+   public:
+    LPPROC_THREAD_ATTRIBUTE_LIST list_; /**< 已初始化的属性表，内存由外层 storage 保持有效。 */
 
     /** @brief 销毁已初始化的扩展进程属性表。 */
-    ~attribute_owner() { ::DeleteProcThreadAttributeList(list); }
+    ~AttributeOwner() { ::DeleteProcThreadAttributeList(list_); }
   } owner{attributes};
 
   if (!::UpdateProcThreadAttribute(attributes,
@@ -142,7 +143,7 @@ inline auto launch_native(prepared_launch& prepared) -> expected<native_process>
       line += quote_argument(arg);
     }
     if (line.size() >= 32767)
-      return std::unexpected{process_error(errc::INVALID_CONFIGURATION)};
+      return std::unexpected{process_error(Errc::INVALID_CONFIGURATION)};
     std::vector<wchar_t> mutable_line(line.begin(), line.end());
     mutable_line.push_back(L'\0');
     if (::CreateProcessW(candidate.c_str(),
@@ -156,7 +157,7 @@ inline auto launch_native(prepared_launch& prepared) -> expected<native_process>
                          prepared.snapshot_.cwd().c_str(),
                          &startup.StartupInfo,
                          &process)) {
-      native_handle_type thread{process.hThread};
+      NativeHandleType thread{process.hThread};
       {
         std::lock_guard lock(prepared.record_->mutex_);
         prepared.record_->pid_ = process.dwProcessId;
@@ -164,7 +165,7 @@ inline auto launch_native(prepared_launch& prepared) -> expected<native_process>
         prepared.record_->launching_ = false;
       }
       prepared.close_child_ends();
-      return native_process{prepared.record_, process.dwProcessId};
+      return NativeProcess{prepared.record_, process.dwProcessId};
     }
     const auto error = ::GetLastError();
     if (error == ERROR_ACCESS_DENIED)

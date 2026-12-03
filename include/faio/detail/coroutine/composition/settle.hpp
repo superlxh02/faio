@@ -16,17 +16,18 @@ namespace faio {
 namespace detail {
 /** @brief 复用原生任务等待协议，在子帧回收前识别其异常与有效停止请求。 */
 template <class T, class S>
-struct settling_awaiter {
-  using scheduler_type = S;
-  typename task<T, S>::awaiter child;  ///< 原生等待器，独占子帧及其结果消费权。
+class SettlingAwaiter {
+ public:
+  using SchedulerType = S;
+  typename Task<T, S>::Awaiter child_;  ///< 原生等待器，独占子帧及其结果消费权。
 
   /** @brief 沿用原生等待器的就绪判定。 */
-  bool await_ready() const noexcept { return child.await_ready(); }
+  bool await_ready() const noexcept { return child_.await_ready(); }
 
   /** @brief 沿用直接子任务启动、受限调度与续体登记。 */
   template <class Parent>
   std::coroutine_handle<> await_suspend(std::coroutine_handle<Parent> parent) {
-    return child.await_suspend(parent);
+    return child_.await_suspend(parent);
   }
 
   /**
@@ -34,23 +35,23 @@ struct settling_awaiter {
    * @details 只有子帧记录的取消异常可成为 stopped。领取或包装值时抛出的异常属于 error，
    * 即使异常类型也是 operation_cancelled。
    */
-  task_outcome<T> await_resume() {
-    const auto handle = child.callee;
-    const bool requested_on_failure = handle && handle.promise().exception
-                                      && handle.promise().context.stop_token.stop_requested();
+  TaskOutcome<T> await_resume() {
+    const auto handle = child_.callee_;
+    const bool requested_on_failure = handle && handle.promise().exception_
+                                      && handle.promise().context_.stop_token_.stop_requested();
     try {
       if constexpr (std::is_void_v<T>) {
-        child.await_resume();
-        return task_outcome<T>::from_value();
+        child_.await_resume();
+        return TaskOutcome<T>::from_value();
       } else {
-        return task_outcome<T>::from_value(child.await_resume());
+        return TaskOutcome<T>::from_value(child_.await_resume());
       }
-    } catch (const operation_cancelled&) {
+    } catch (const OperationCancelled&) {
       if (requested_on_failure)
-        return task_outcome<T>::from_stopped(std::current_exception());
-      return task_outcome<T>::from_error(std::current_exception());
+        return TaskOutcome<T>::from_stopped(std::current_exception());
+      return TaskOutcome<T>::from_error(std::current_exception());
     } catch (...) {
-      return task_outcome<T>::from_error(std::current_exception());
+      return TaskOutcome<T>::from_error(std::current_exception());
     }
   }
 };
@@ -64,11 +65,11 @@ struct settling_awaiter {
  * @return 沿用原生任务上下文的惰性观察任务。创建包装协程帧仍可能抛出分配失败。
  */
 template <class T, class S>
-task<task_outcome<T>, S> settle(task<T, S> child) {
+Task<TaskOutcome<T>, S> settle(Task<T, S> child) {
   try {
-    co_return co_await detail::settling_awaiter<T, S>{std::move(child).operator co_await()};
+    co_return co_await detail::SettlingAwaiter<T, S>{std::move(child).operator co_await()};
   } catch (...) {
-    co_return task_outcome<T>::from_error(std::current_exception());
+    co_return TaskOutcome<T>::from_error(std::current_exception());
   }
 }
 }  // namespace faio

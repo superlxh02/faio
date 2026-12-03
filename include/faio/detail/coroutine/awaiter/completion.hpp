@@ -21,24 +21,24 @@ namespace faio::detail {
  * 令牌只能移动。销毁未完成的令牌不会取消操作或恢复等待者，接纳操作的一方仍须负责通知完成。
  */
 template <class Operation, class S>
-class awaiter_completion {
+class AwaiterCompletion {
  public:
-  using state_type = custom_awaiter_state<Operation>;
+  using StateType = CustomAwaiterState<Operation>;
 
   /** @brief 构造完成令牌。 */
-  awaiter_completion(std::shared_ptr<state_type> state,
-                     basic_resume_target<S> scheduler,
-                     std::coroutine_handle<> continuation) noexcept
+  AwaiterCompletion(std::shared_ptr<StateType> state,
+                    BasicResumeTarget<S> scheduler,
+                    std::coroutine_handle<> continuation) noexcept
       : state_(std::move(state)), scheduler_(scheduler), continuation_(continuation) {}
 
   /** @brief 禁止复制完成令牌。 */
-  awaiter_completion(const awaiter_completion&) = delete;
+  AwaiterCompletion(const AwaiterCompletion&) = delete;
   /** @brief 禁止复制赋值。 */
-  awaiter_completion& operator=(const awaiter_completion&) = delete;
+  AwaiterCompletion& operator=(const AwaiterCompletion&) = delete;
   /** @brief 移动完成令牌。 */
-  awaiter_completion(awaiter_completion&&) noexcept = default;
+  AwaiterCompletion(AwaiterCompletion&&) noexcept = default;
   /** @brief 移动赋值。 */
-  awaiter_completion& operator=(awaiter_completion&&) noexcept = default;
+  AwaiterCompletion& operator=(AwaiterCompletion&&) noexcept = default;
 
   /** @brief 用户自行订阅停止；停止请求不代替后端排空或完成通知。 */
   std::stop_token stop_token() const noexcept { return state_ ? state_->stop : std::stop_token{}; }
@@ -50,27 +50,27 @@ class awaiter_completion {
       std::terminate();
     const auto scheduler = scheduler_;
     const auto continuation = continuation_;
-    const auto previous = state->gate.exchange(state_type::COMPLETED, std::memory_order_acq_rel);
-    if (previous == state_type::SUSPENDED) {
+    const auto previous = state->gate_.exchange(StateType::COMPLETED, std::memory_order_acq_rel);
+    if (previous == StateType::SUSPENDED) {
       try {
         scheduler.schedule(continuation);
       } catch (...) {
         std::terminate();
       }
-    } else if (previous != state_type::REGISTERING) {
+    } else if (previous != StateType::REGISTERING_AWAITER) {
       std::terminate();
     }
   }
 
  private:
-  std::shared_ptr<state_type> state_;
-  basic_resume_target<S> scheduler_;
+  std::shared_ptr<StateType> state_;
+  BasicResumeTarget<S> scheduler_;
   std::coroutine_handle<> continuation_{};
 };
 
 template <class S, class Promise>
 concept custom_awaiter_matching_scheduler =
-    !has_task_scheduler_type<Promise> || std::same_as<S, typename Promise::scheduler_type>;
+    !has_task_scheduler_type<Promise> || std::same_as<S, typename Promise::SchedulerType>;
 }  // namespace faio::detail
 
 #endif

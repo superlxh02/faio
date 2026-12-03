@@ -22,22 +22,22 @@ namespace {
  * @details 工作等待一个尚未到达的事件。收到入口的停止请求后，等待结束，
  * with_cleanup 使用独立的停止上下文执行清理。清理可以挂起并继续运行。
  */
-faio::task<void> background(std::shared_ptr<faio::sync::latch> started) {
-  faio::sync::latch pending{1};
+faio::Task<void> background(std::shared_ptr<faio::sync::Latch> started) {
+  faio::sync::Latch pending{1};
   try {
     co_await faio::with_cleanup(
-        [&]() -> faio::task<void> {
+        [&]() -> faio::Task<void> {
           started->count_down();
           co_await pending.wait();
         },
-        [](const faio::task_exit& exit) -> faio::task<void> {
-          if (exit.status != faio::task_exit::kind::CANCELLED)
+        [](const faio::task_exit_t& exit) -> faio::Task<void> {
+          if (exit.status_ != faio::task_exit_t::Kind::CANCELLED)
             throw std::logic_error("后台任务应因入口返回而收到停止请求");
 
           co_await faio::this_coro::yield();
           faio::log::logger().info("后台清理完成");
         });
-  } catch (const faio::operation_cancelled&) {
+  } catch (const faio::OperationCancelled&) {
     /** @brief 后台任务在此处理预期的协作停止，此时异步清理已经完成。 */
     co_return;
   }
@@ -50,8 +50,8 @@ faio::task<void> background(std::shared_ptr<faio::sync::latch> started) {
  * @return 交给进程的退出状态。入口默认策略先请求停止，再等派生任务退出。
  * @details 就绪信号保证入口返回时后台任务已经开始。可通过两行输出观察执行顺序。
  */
-[[= faio::experimental::main(app)]] faio::task<int> app(int, char**) {
-  auto started = std::make_shared<faio::sync::latch>(1);
+[[= faio::experimental::main(app)]] faio::Task<int> app(int, char**) {
+  auto started = std::make_shared<faio::sync::Latch>(1);
   faio::spawn_detached(background(started));
   co_await started->wait();
   faio::log::logger().info("入口准备返回");

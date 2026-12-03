@@ -2,6 +2,7 @@ module;
 
 #include <coroutine>
 #include <tuple>
+#include <vector>
 #include <faio/coroutine/awaiter.hpp>
 #include <faio/coroutine/composition.hpp>
 #include <faio/coroutine/lifecycle.hpp>
@@ -26,70 +27,74 @@ using ::std::tuple_element;
 using ::std::tuple_element_t;
 using ::std::tuple_size;
 using ::std::tuple_size_v;
+#if defined(FAIO_EXPERIMENTAL_HAS_REFLECTION) && FAIO_EXPERIMENTAL_HAS_REFLECTION
+// GCC 的 annotations_of 在调用方查找 std::vector，惰性任务构造也会触发该查询。
+using ::std::vector;
+#endif
 }  // namespace std
 
 export namespace faio {
 using ::faio::await_operation;
 using ::faio::await_operation_for;
-using ::faio::awaiter_facade;
-using ::faio::basic_scheduler_ref;
-using ::faio::basic_scope_context;
-using ::faio::basic_task_group_context;
-using ::faio::basic_task_lifetime_ref;
-using ::faio::branch_failure;
-using ::faio::cleanup_error;
+using ::faio::AwaiterFacade;
+using ::faio::BasicSchedulerRef;
+using ::faio::BasicScopeContext;
+using ::faio::BasicTaskGroupContext;
+using ::faio::BasicTaskLifetimeRef;
+using ::faio::branch_failure_t;
+using ::faio::CleanupError;
 using ::faio::complete_before;
-using ::faio::coroutine_awaiter;
+using ::faio::CoroutineAwaiter;
 using ::faio::coroutine_scheduler;
-using ::faio::deadline_outcome;
-using ::faio::deadline_status;
-using ::faio::default_scheduler;
+using ::faio::DeadlineOutcome;
+using ::faio::DeadlineStatus;
+using ::faio::DefaultScheduler;
 using ::faio::for_each_concurrent;
-using ::faio::group_child_result;
-using ::faio::group_error_policy;
-using ::faio::group_options;
-using ::faio::group_result;
+using ::faio::group_child_result_t;
+using ::faio::GroupErrorPolicy;
+using ::faio::group_options_t;
+using ::faio::group_result_t;
 using ::faio::join;
 using ::faio::join_all;
 using ::faio::join_all_limited;
 using ::faio::join_all_settled;
-using ::faio::join_handle;
+using ::faio::JoinHandle;
 using ::faio::join_settled;
 using ::faio::make_awaiter;
 using ::faio::make_error_code;
 using ::faio::race_in;
-using ::faio::race_result;
+using ::faio::RaceResult;
 using ::faio::ready_sink;
 using ::faio::same_scheduler;
-using ::faio::scheduler_api;
-using ::faio::scheduler_ref;
-using ::faio::scheduler_ref_for;
+using ::faio::SchedulerApi;
+using ::faio::SchedulerRef;
+using ::faio::SchedulerRefFor;
 using ::faio::scope;
-using ::faio::scope_context;
-using ::faio::scoped_join_handle;
+using ::faio::ScopeContext;
+using ::faio::ScopedJoinHandle;
 using ::faio::select;
-using ::faio::select_result;
+using ::faio::select_result_t;
 using ::faio::select_success;
-using ::faio::select_success_result;
-using ::faio::serial_domain;
+using ::faio::select_success_result_t;
+using ::faio::SerialDomain;
 using ::faio::settle;
-using ::faio::shared_result;
-using ::faio::shared_task;
-using ::faio::stream_producer;
-using ::faio::stream_reader;
-using ::faio::task;
-using ::faio::task_exit;
+using ::faio::SharedResult;
+using ::faio::SharedTask;
+using ::faio::StreamProducer;
+using ::faio::StreamReader;
+using ::faio::Task;
+using ::faio::task_exit_t;
 using ::faio::task_group;
-using ::faio::task_group_context;
-using ::faio::task_group_errc;
+using ::faio::TaskGroupContext;
+using ::faio::TaskGroupErrc;
 using ::faio::task_group_error_category;
 using ::faio::task_lifecycle_policy;
 using ::faio::task_lifetime;
-using ::faio::task_lifetime_api;
-using ::faio::task_lifetime_ref;
-using ::faio::task_outcome;
-using ::faio::task_outcome_status;
-using ::faio::task_stop_reason;
+using ::faio::TaskLifetimeApi;
+using ::faio::TaskLifetimeRef;
+using ::faio::TaskOutcome;
+using ::faio::TaskOutcomeStatus;
+using ::faio::TaskStopReason;
 using ::faio::with_cleanup;
 using ::faio::with_stop_token;
 using ::faio::with_stream;
@@ -97,9 +102,9 @@ using ::faio::with_stream;
 
 export namespace faio::experimental {
 using ::faio::experimental::for_each_concurrent;
-using ::faio::experimental::serial_domain;
-using ::faio::experimental::stream_producer;
-using ::faio::experimental::stream_reader;
+using ::faio::experimental::SerialDomain;
+using ::faio::experimental::StreamProducer;
+using ::faio::experimental::StreamReader;
 using ::faio::experimental::with_stream;
 }  // namespace faio::experimental
 

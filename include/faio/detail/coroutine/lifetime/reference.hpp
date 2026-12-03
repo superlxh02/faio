@@ -17,12 +17,12 @@ concept task_lifetime = requires(L& lifetime) {
 
 /** @brief 根任务生命周期登记接口。 */
 template <class Derived>
-class task_lifetime_api {
+class TaskLifetimeApi {
  protected:
   /** @brief 构造根任务生命周期登记接口。 */
-  task_lifetime_api() = default;
+  TaskLifetimeApi() = default;
   /** @brief 销毁根任务生命周期登记接口。 */
-  ~task_lifetime_api() = default;
+  ~TaskLifetimeApi() = default;
 
  public:
   /** @brief 登记根任务的完成责任。 */
@@ -40,13 +40,13 @@ class task_lifetime_api {
 
 /** @brief 单指针非拥有借用；空服务不登记，不保存操作表或回调。 */
 template <task_lifetime L>
-class basic_task_lifetime_ref : public task_lifetime_api<basic_task_lifetime_ref<L>> {
+class BasicTaskLifetimeRef : public TaskLifetimeApi<BasicTaskLifetimeRef<L>> {
  public:
   /** @brief 构造静态任务生命周期引用。 */
-  basic_task_lifetime_ref() noexcept = default;
+  BasicTaskLifetimeRef() noexcept = default;
 
   /** @brief 构造静态任务生命周期引用。 */
-  explicit basic_task_lifetime_ref(L& service) noexcept : service_(std::addressof(service)) {}
+  explicit BasicTaskLifetimeRef(L& service) noexcept : service_(std::addressof(service)) {}
 
   /** @brief 判断是否持有有效状态。 */
   explicit operator bool() const noexcept { return service_ != nullptr; }
@@ -58,5 +58,5 @@ class basic_task_lifetime_ref : public task_lifetime_api<basic_task_lifetime_ref
   L* service_{};
 };
 
-using task_lifetime_ref = basic_task_lifetime_ref<detail::task_lifetime_service>;
+using TaskLifetimeRef = BasicTaskLifetimeRef<detail::TaskLifetimeService>;
 }  // namespace faio

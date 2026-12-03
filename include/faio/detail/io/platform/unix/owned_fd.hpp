@@ -12,22 +12,22 @@
 #endif
 namespace faio::io::unix {
 /**  @brief 可移动的 POSIX 描述符独占所有者；析构仅关闭一次，避免重试时误关已复用的 fd。 */
-class owned_fd {
+class OwnedFd {
  public:
   /** @brief 构造独占原生描述符。 */
-  explicit owned_fd(int descriptor = -1) noexcept : descriptor_(descriptor) {}
+  explicit OwnedFd(int descriptor = -1) noexcept : descriptor_(descriptor) {}
 
   /** @brief 禁止复制构造独占原生描述符。 */
-  owned_fd(const owned_fd&) = delete;
+  OwnedFd(const OwnedFd&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  owned_fd& operator=(const owned_fd&) = delete;
+  OwnedFd& operator=(const OwnedFd&) = delete;
 
   /** @brief 移动构造独占原生描述符。 */
-  owned_fd(owned_fd&& other) noexcept : descriptor_(other.release()) {}
+  OwnedFd(OwnedFd&& other) noexcept : descriptor_(other.release()) {}
 
   /** @brief 移动赋值。 */
-  owned_fd& operator=(owned_fd&& other) noexcept {
+  OwnedFd& operator=(OwnedFd&& other) noexcept {
     if (this != &other) {
       if (descriptor_ >= 0)
         ::close(descriptor_);
@@ -37,7 +37,7 @@ class owned_fd {
   }
 
   /** @brief 销毁独占原生描述符。 */
-  ~owned_fd() {
+  ~OwnedFd() {
     if (descriptor_ >= 0)
       ::close(descriptor_);
   }

@@ -10,9 +10,8 @@
 #include <string>
 #include <utility>
 
-namespace {
 /** @brief 持续处理一条连接，直到对端关闭或读写失败。 */
-faio::task<void> echo_connection(faio::net::tcp_stream stream) {
+faio::Task<void> echo_connection(faio::net::TcpStream stream) {
   std::array<char, 4096> buffer{};
   for (;;) {
     const auto count = co_await stream.read(buffer);
@@ -31,8 +30,8 @@ faio::task<void> echo_connection(faio::net::tcp_stream stream) {
 }
 
 /** @brief 直接绑定字符串地址，并持续接纳客户端。 */
-faio::task<int> serve(std::string address) {
-  auto listener = faio::net::tcp_listener::bind(address);
+faio::Task<int> serve(std::string address) {
+  auto listener = faio::net::TcpListener::bind(address);
   if (!listener) {
     faio::log::logger().error("绑定 {} 失败：{}", address, listener.error().message());
     co_return 1;
@@ -48,9 +47,7 @@ faio::task<int> serve(std::string address) {
     faio::spawn_detached(echo_connection(std::move(accepted->first)));
   }
 }
-}  // namespace
 
-/** @brief 可选参数指定监听地址，按 Ctrl+C 结束服务器。 */
 int main(int argc, char** argv) {
   if (argc > 2) {
     faio::log::logger().error("用法：{} [监听地址]", argv[0]);

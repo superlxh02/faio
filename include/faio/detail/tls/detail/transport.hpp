@@ -23,13 +23,13 @@ concept protocol_transport = std::movable<S> && io::borrowed_async_reader<S>
  * @return 底层刷新结果；未提供 flush 时返回成功。
  */
 template <protocol_transport S>
-auto transport_flush(S& stream) -> task<expected<void>> {
+auto transport_flush(S& stream) -> Task<Expected<void>> {
   if constexpr (requires {
                   { stream.flush() } -> io::io_awaitable_of<void>;
                 })
     co_return co_await stream.flush();
   else
-    co_return expected<void>{};
+    co_return Expected<void>{};
 }
 
 /**
@@ -39,7 +39,7 @@ auto transport_flush(S& stream) -> task<expected<void>> {
  * @return 底层关闭操作的结果。
  */
 template <protocol_transport S>
-auto transport_close(S& stream) -> task<expected<void>> {
+auto transport_close(S& stream) -> Task<Expected<void>> {
   co_return co_await stream.close();
 }
 }  // namespace faio::tls::detail

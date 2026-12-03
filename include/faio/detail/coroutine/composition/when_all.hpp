@@ -23,21 +23,22 @@ namespace faio {
 namespace detail {
 /** @brief 单个分支在协程帧内的结果槽，父任务仅在所有子任务退出后读取。 */
 template <class T>
-struct join_slot {
-  std::optional<joined_value<T>> value; /**< 成功分支的结果，void 分支存占位；失败时保持为空。 */
-  std::exception_ptr error;             /**< 本分支失败原因，父协程按输入下标取槽时重抛。 */
+class JoinSlot {
+ public:
+  std::optional<JoinedValue<T>> value_; /**< 成功分支的结果，void 分支存占位；失败时保持为空。 */
+  std::exception_ptr error_;            /**< 本分支失败原因，父协程按输入下标取槽时重抛。 */
 
   /** @brief 消费已完成槽位的结果或重抛异常，调用前必须等待全部分支完成。 */
-  joined_value<T> take() {
-    if (error)
-      std::rethrow_exception(error);
-    return std::move(*value);
+  JoinedValue<T> take() {
+    if (error_)
+      std::rethrow_exception(error_);
+    return std::move(*value_);
   }
 };
 
 /** @brief 父协程拥有的 join 完成条件；投递哨兵保证分支登记期间不会提前完成。 */
 template <class S>
-class join_completion {
+class JoinCompletion {
  public:
   /** @brief 为一个尚未发布的分支登记完成责任。 */
   void register_task() noexcept { remaining_.fetch_add(1, std::memory_order_relaxed); }
@@ -55,11 +56,11 @@ class join_completion {
   void finish_scheduling() { complete_task(); }
 
   /** @brief 使用投递前预留的恢复目标等待已接纳分支排空。 */
-  auto wait(basic_resume_target<S> target) noexcept { return event_.wait(std::move(target)); }
+  auto wait(BasicResumeTarget<S> target) noexcept { return event_.wait(std::move(target)); }
 
  private:
   std::atomic<std::size_t> remaining_{1};
-  basic_completion_event<S> event_;
+  BasicCompletionEvent<S> event_;
 };
 
 /**
@@ -67,18 +68,18 @@ class join_completion {
  * 父组合器无论成功还是投递失败，都必须排空已提交根任务再离开。
  */
 template <class T, class S>
-root_task join_root_task_wrapper(task<T, S> child,
-                                 join_slot<T>* slot,
-                                 join_completion<S>* completion) {
+RootTask join_root_task_wrapper(Task<T, S> child,
+                                JoinSlot<T>* slot,
+                                JoinCompletion<S>* completion) {
   try {
     if constexpr (std::is_void_v<T>) {
       co_await std::move(child);
-      slot->value.emplace();
+      slot->value_.emplace();
     } else {
-      slot->value.emplace(co_await std::move(child));
+      slot->value_.emplace(co_await std::move(child));
     }
   } catch (...) {
-    slot->error = std::current_exception();
+    slot->error_ = std::current_exception();
   }
   completion->complete_task();
 }
@@ -88,12 +89,12 @@ root_task join_root_task_wrapper(task<T, S> child,
  * 根帧自身负责归还 scope/lifetime，join 计数由本对象或已发布分支归还。
  */
 template <class S>
-class prepared_join_task {
+class PreparedJoinTask {
  public:
-  prepared_join_task(root_task root,
-                     join_completion<S>& completion,
-                     basic_scheduler_ref<S> scheduler,
-                     task_tracker* scope)
+  PreparedJoinTask(RootTask root,
+                   JoinCompletion<S>& completion,
+                   BasicSchedulerRef<S> scheduler,
+                   TaskTracker* scope)
       : root_(std::move(root)), completion_(&completion) {
     completion_->register_task();
     if (scope)
@@ -106,16 +107,16 @@ class prepared_join_task {
     }
   }
 
-  prepared_join_task(prepared_join_task&& other) noexcept
+  PreparedJoinTask(PreparedJoinTask&& other) noexcept
       : root_(std::move(other.root_)),
         target_(std::move(other.target_)),
         completion_(std::exchange(other.completion_, nullptr)) {}
 
-  prepared_join_task(const prepared_join_task&) = delete;
-  prepared_join_task& operator=(const prepared_join_task&) = delete;
-  prepared_join_task& operator=(prepared_join_task&&) = delete;
+  PreparedJoinTask(const PreparedJoinTask&) = delete;
+  PreparedJoinTask& operator=(const PreparedJoinTask&) = delete;
+  PreparedJoinTask& operator=(PreparedJoinTask&&) = delete;
 
-  ~prepared_join_task() {
+  ~PreparedJoinTask() {
     if (completion_)
       completion_->rollback_registration();
   }
@@ -139,48 +140,48 @@ class prepared_join_task {
   }
 
  private:
-  root_task root_;
-  basic_resume_target<S> target_;
-  join_completion<S>* completion_;
+  RootTask root_;
+  BasicResumeTarget<S> target_;
+  JoinCompletion<S>* completion_;
 };
 
 /** @brief 捕获分支上下文并完成根帧准备；返回值在投递前持有帧与计数回滚责任。 */
 template <class T, class S>
-prepared_join_task<S> prepare_join_task(task<T, S> child,
-                                        join_slot<T>& slot,
-                                        join_completion<S>& completion,
-                                        basic_scheduler_ref<S> scheduler) {
+PreparedJoinTask<S> prepare_join_task(Task<T, S> child,
+                                      JoinSlot<T>& slot,
+                                      JoinCompletion<S>& completion,
+                                      BasicSchedulerRef<S> scheduler) {
   auto context = capture_task_context();
-  auto* scope = context.scope;
+  auto* scope = context.scope_;
   auto root = join_root_task_wrapper(std::move(child), &slot, &completion);
   root.set_context(std::move(context));
-  return prepared_join_task<S>{std::move(root), completion, scheduler, scope};
+  return PreparedJoinTask<S>{std::move(root), completion, scheduler, scope};
 }
 
 /** @brief 准备并立即投递一个 join 分支，失败时撤销本次登记。 */
 template <class T, class S>
-void schedule_join_task(task<T, S> child, join_slot<T>& slot, join_completion<S>& completion) {
+void schedule_join_task(Task<T, S> child, JoinSlot<T>& slot, JoinCompletion<S>& completion) {
   auto prepared = prepare_join_task(std::move(child), slot, completion, current_scheduler_for<S>());
   prepared.schedule();
 }
 
 /** @brief 在所属线程收集普通分支根帧，满批或显式 schedule_pending 时发布。 */
 template <class S>
-class join_task_batch {
+class JoinTaskBatch {
  public:
-  join_task_batch(basic_scheduler_ref<S> scheduler, join_completion<S>& completion)
+  JoinTaskBatch(BasicSchedulerRef<S> scheduler, JoinCompletion<S>& completion)
       : scheduler_(scheduler), completion_(completion) {}
 
-  join_task_batch(const join_task_batch&) = delete;
-  join_task_batch& operator=(const join_task_batch&) = delete;
-  join_task_batch(join_task_batch&&) = delete;
-  join_task_batch& operator=(join_task_batch&&) = delete;
+  JoinTaskBatch(const JoinTaskBatch&) = delete;
+  JoinTaskBatch& operator=(const JoinTaskBatch&) = delete;
+  JoinTaskBatch(JoinTaskBatch&&) = delete;
+  JoinTaskBatch& operator=(JoinTaskBatch&&) = delete;
 
-  ~join_task_batch() { discard_pending(); }
+  ~JoinTaskBatch() { discard_pending(); }
 
   /** @brief 接管并准备分支；缓冲区满时先发布上一批，准备失败时保留已备妥前缀。 */
   template <class T>
-  void add(task<T, S> child, join_slot<T>& slot) {
+  void add(Task<T, S> child, JoinSlot<T>& slot) {
     if (count_ == roots_.size())
       schedule_pending();
     auto prepared = prepare_join_task(std::move(child), slot, completion_, scheduler_);
@@ -218,28 +219,28 @@ class join_task_batch {
     count_ = 0;
   }
 
-  basic_scheduler_ref<S> scheduler_;
-  join_completion<S>& completion_;
+  BasicSchedulerRef<S> scheduler_;
+  JoinCompletion<S>& completion_;
   std::array<std::coroutine_handle<>, 32> roots_;
   std::size_t count_{};
 };
 
 /** @brief 仅判断批量投递是否适用，不构造或接管分支。 */
 template <class S>
-bool can_schedule_join_batch(std::size_t count, basic_scheduler_ref<S> scheduler) {
+bool can_schedule_join_batch(std::size_t count, BasicSchedulerRef<S> scheduler) {
 #if defined(FAIO_EXPERIMENTAL_HAS_EXECUTION) && FAIO_EXPERIMENTAL_HAS_EXECUTION
   (void)count;
   (void)scheduler;
   return false;
 #else
-  if constexpr (!std::is_same_v<S, default_scheduler>) {
+  if constexpr (!std::is_same_v<S, DefaultScheduler>) {
     return false;
   } else {
     if (count < 8 || !current_execution_binding())
       return false;
-    const auto policy = current_task_context().scheduling;
+    const auto policy = current_task_context().scheduling_;
     /** @brief 其他工作线程可能开始窃取先提交的分支时，逐个发布分支。 */
-    return scheduler && scheduler.native_handle()->num_workers() == 1 && !policy.no_stealing
+    return scheduler && scheduler.native_handle()->num_workers() == 1 && !policy.no_stealing_
            && !policy.binds_core();
   }
 #endif
@@ -247,14 +248,14 @@ bool can_schedule_join_batch(std::size_t count, basic_scheduler_ref<S> scheduler
 
 /** @brief 将异构输入与对应结果槽配对，选择批量或逐个投递。 */
 template <class S, class... Ts, std::size_t... Is>
-void schedule_join_tasks(std::tuple<join_slot<Ts>...>& slots,
-                         join_completion<S>& completion,
+void schedule_join_tasks(std::tuple<JoinSlot<Ts>...>& slots,
+                         JoinCompletion<S>& completion,
                          std::index_sequence<Is...>,
-                         task<Ts, S>... children) {
-  if constexpr (std::is_same_v<S, default_scheduler> && sizeof...(Ts) > 1) {
+                         Task<Ts, S>... children) {
+  if constexpr (std::is_same_v<S, DefaultScheduler> && sizeof...(Ts) > 1) {
     const auto scheduler = current_scheduler_for<S>();
     if (can_schedule_join_batch(sizeof...(Ts), scheduler)) {
-      join_task_batch<S> batch{scheduler, completion};
+      JoinTaskBatch<S> batch{scheduler, completion};
       try {
         (batch.add(std::move(children), std::get<Is>(slots)), ...);
       } catch (...) {
@@ -271,13 +272,13 @@ void schedule_join_tasks(std::tuple<join_slot<Ts>...>& slots,
 
 /** @brief 将同型任务与同位置结果槽配对，选择批量或逐个投递。 */
 template <class T, class S>
-void schedule_join_tasks(std::vector<task<T, S>>& children,
-                         std::span<join_slot<T>> slots,
-                         join_completion<S>& completion) {
-  if constexpr (std::is_same_v<S, default_scheduler>) {
+void schedule_join_tasks(std::vector<Task<T, S>>& children,
+                         std::span<JoinSlot<T>> slots,
+                         JoinCompletion<S>& completion) {
+  if constexpr (std::is_same_v<S, DefaultScheduler>) {
     const auto scheduler = current_scheduler_for<S>();
     if (can_schedule_join_batch(children.size(), scheduler)) {
-      join_task_batch<S> batch{scheduler, completion};
+      JoinTaskBatch<S> batch{scheduler, completion};
       try {
         for (std::size_t i = 0; i < children.size(); ++i)
           batch.add(std::move(children[i]), slots[i]);
@@ -295,8 +296,8 @@ void schedule_join_tasks(std::vector<task<T, S>>& children,
 
 /** @brief 全部完成后按输入位置收集异构结果，第一个失败槽位在此重抛。 */
 template <class... Ts, std::size_t... Is>
-auto collect_join(std::tuple<join_slot<Ts>...>& slots, std::index_sequence<Is...>) {
-  return std::tuple<joined_value<Ts>...>{std::get<Is>(slots).take()...};
+auto collect_join(std::tuple<JoinSlot<Ts>...>& slots, std::index_sequence<Is...>) {
+  return std::tuple<JoinedValue<Ts>...>{std::get<Is>(slots).take()...};
 }
 
 }  // namespace detail
@@ -309,13 +310,13 @@ auto collect_join(std::tuple<join_slot<Ts>...>& slots, std::index_sequence<Is...
 namespace detail {
 /** @brief 等待任务组完成并汇总结果。 */
 template <class S, class... Ts>
-task<std::tuple<detail::joined_value<Ts>...>, S> join_impl(task<Ts, S>... children) {
+Task<std::tuple<detail::JoinedValue<Ts>...>, S> join_impl(Task<Ts, S>... children) {
   if constexpr (sizeof...(Ts) == 0)
     co_return {};
   else {
     auto drain_target = ::faio::detail::capture_current_resume_target<S>();
-    std::tuple<detail::join_slot<Ts>...> slots;
-    detail::join_completion<S> completion;
+    std::tuple<detail::JoinSlot<Ts>...> slots;
+    detail::JoinCompletion<S> completion;
     std::exception_ptr launch_error;
     try {
       detail::schedule_join_tasks(
@@ -334,8 +335,8 @@ task<std::tuple<detail::joined_value<Ts>...>, S> join_impl(task<Ts, S>... childr
 }  // namespace detail
 
 /** @brief 所有子任务使用同一具体调度器类型；空输入默认使用运行时调度器。 */
-template <class S = default_scheduler, class... Ts>
-task<std::tuple<detail::joined_value<Ts>...>, S> join(task<Ts, S>... children) {
+template <class S = DefaultScheduler, class... Ts>
+Task<std::tuple<detail::JoinedValue<Ts>...>, S> join(Task<Ts, S>... children) {
   return detail::join_impl<S>(std::move(children)...);
 }
 
@@ -343,14 +344,14 @@ task<std::tuple<detail::joined_value<Ts>...>, S> join(task<Ts, S>... children) {
  * @brief 惰性组合动态数量的同类型任务，返回与输入数量和顺序对应的 vector。
  * 空集合执行后返回空 vector。
  */
-template <class T, class S = default_scheduler>
-task<std::vector<detail::joined_value<T>>, S> join_all(std::vector<task<T, S>> children) {
-  std::vector<detail::joined_value<T>> result;
+template <class T, class S = DefaultScheduler>
+Task<std::vector<detail::JoinedValue<T>>, S> join_all(std::vector<Task<T, S>> children) {
+  std::vector<detail::JoinedValue<T>> result;
   if (children.empty())
     co_return result;
   auto drain_target = ::faio::detail::capture_current_resume_target<S>();
-  std::vector<detail::join_slot<T>> slots(children.size());
-  detail::join_completion<S> completion;
+  std::vector<detail::JoinSlot<T>> slots(children.size());
+  detail::JoinCompletion<S> completion;
   std::exception_ptr launch_error;
   try {
     detail::schedule_join_tasks(children, std::span{slots}, completion);

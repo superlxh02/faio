@@ -17,20 +17,19 @@ namespace {
  * @param balance 两个任务共享的余额，使用原子读写检测丢失更新。
  * @details 第一笔更新在读取余额后、写回之前挂起。第二笔进入域时应能看到第一笔已写回的余额。
  */
-faio::task<void> update_across_suspension(faio::serial_domain<>& domain,
-                                          std::atomic<int>& balance) {
-  faio::sync::latch first_entered{1};
-  faio::sync::latch begin_second{1};
-  auto first = domain.run([&]() -> faio::task<void> {
+faio::Task<void> update_across_suspension(faio::SerialDomain<>& domain, std::atomic<int>& balance) {
+  faio::sync::Latch first_entered{1};
+  faio::sync::Latch begin_second{1};
+  auto first = domain.run([&]() -> faio::Task<void> {
     const int before = balance.load();
     first_entered.count_down();
     co_await faio::this_coro::yield();
     co_await begin_second.wait();
     balance.store(before + 20);
   });
-  const auto submit_second = [&]() -> faio::task<void> {
+  const auto submit_second = [&]() -> faio::Task<void> {
     co_await first_entered.wait();
-    auto second = domain.run([&]() -> faio::task<void> {
+    auto second = domain.run([&]() -> faio::Task<void> {
       const int before = balance.load();
       if (before != 20)
         throw std::logic_error("第二笔更新进入时第一笔尚未写回");
@@ -49,26 +48,26 @@ faio::task<void> update_across_suspension(faio::serial_domain<>& domain,
  * @param domain 与前两次并发更新相同的串行域。
  * @param balance 在最后一项更新完成后供关闭方检查。
  */
-faio::task<void> close_during_update(faio::serial_domain<>& domain, std::atomic<int>& balance) {
-  faio::sync::latch entered{1};
-  faio::sync::latch finish_update{1};
-  faio::sync::latch closing_requested{1};
-  co_await faio::scope([&](faio::scope_context& tasks) -> faio::task<void> {
-    tasks.spawn(domain.run([&]() -> faio::task<void> {
+faio::Task<void> close_during_update(faio::SerialDomain<>& domain, std::atomic<int>& balance) {
+  faio::sync::Latch entered{1};
+  faio::sync::Latch finish_update{1};
+  faio::sync::Latch closing_requested{1};
+  co_await faio::scope([&](faio::ScopeContext& tasks) -> faio::Task<void> {
+    tasks.spawn(domain.run([&]() -> faio::Task<void> {
       entered.count_down();
       co_await finish_update.wait();
       ++balance;
     }));
     co_await entered.wait();
 
-    const auto close = [&]() -> faio::task<void> {
+    const auto close = [&]() -> faio::Task<void> {
       closing_requested.count_down();
       co_await domain.close();
       /** @brief close 返回后，这项已接纳的更新必须完成。 */
       if (balance != 43)
         throw std::logic_error("关闭早于已接纳的更新退出");
     };
-    const auto finish = [&]() -> faio::task<void> {
+    const auto finish = [&]() -> faio::Task<void> {
       co_await closing_requested.wait();
       /** @brief 域外任务允许当前更新结束。域内任务不能等待关闭流程，因为关闭需要先释放域的独占权。 */
       finish_update.count_down();
@@ -78,8 +77,8 @@ faio::task<void> close_during_update(faio::serial_domain<>& domain, std::atomic<
 }
 
 /** @brief 验证余额不会因更新交错而丢失，并检查关闭后的提交。 */
-faio::task<void> show_serial_domain() {
-  faio::serial_domain domain;
+faio::Task<void> show_serial_domain() {
+  faio::SerialDomain domain;
   std::atomic<int> balance{0};
   co_await update_across_suspension(domain, balance);
   if (balance != 42)
@@ -88,7 +87,7 @@ faio::task<void> show_serial_domain() {
 
   co_await close_during_update(domain, balance);
   try {
-    co_await domain.run([]() -> faio::task<void> { co_return; });
+    co_await domain.run([]() -> faio::Task<void> { co_return; });
   } catch (const std::logic_error&) {
     faio::log::logger().info("关闭已排空更新，余额为 {}，后续提交已被拒绝", balance.load());
     co_return;

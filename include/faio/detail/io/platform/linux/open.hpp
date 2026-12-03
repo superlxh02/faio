@@ -9,31 +9,32 @@
 
 namespace faio::io::detail {
 /**  @brief Linux openat2 扩展，按值持有 open_how 参数，磁盘调用交给文件服务。 */
-class open2_awaiter : public io_registrant_awaiter<open2_awaiter> {
+class Open2Awaiter : public IoRegistrantAwaiter<Open2Awaiter, TypedRequest<OperationKind::OPEN2>> {
  public:
   /** @brief 构造带路径解析约束的文件打开等待器。 */
-  open2_awaiter(int directory, const char* path, const open_how* how)
-      : io_registrant_awaiter{[&] {
-          io_request request;
-          request.kind = how ? operation_kind::OPEN2 : operation_kind::UNSUPPORTED;
-          request.fd = directory;
-          request.path = path ? path : "";
+  Open2Awaiter(int directory, const char* path, const open_how* how)
+      : IoRegistrantAwaiter{[&] {
+          TypedRequest<OperationKind::OPEN2> request;
+          request.fd_ = directory;
+          request.path_ = path ? path : "";
           if (how) {
-            request.extension_flags = how->flags;
-            request.extension_mode = how->mode;
-            request.extension_resolve = how->resolve;
+            request.extension_flags_ = how->flags;
+            request.extension_mode_ = how->mode;
+            request.extension_resolve_ = how->resolve;
           }
           return request;
-        }()} {}
+        }()} {
+    if (!how)
+      this->set_construction_error(EINVAL);
+  }
 
   /** @brief 构造带路径解析约束的文件打开等待器。 */
-  open2_awaiter(const char* path, const open_how* how) : open2_awaiter{AT_FDCWD, path, how} {}
+  Open2Awaiter(const char* path, const open_how* how) : Open2Awaiter{AT_FDCWD, path, how} {}
 
   /** @brief 取得异步操作结果。 */
-  expected<native_descriptor> await_resume() const noexcept {
-    if (_user_data.result < 0)
-      return std::unexpected{::faio::error{static_cast<int>(-_user_data.result)}};
-    return static_cast<int>(_user_data.result);
+  Expected<NativeDescriptor> await_resume() const noexcept {
+    this->release_result_cleanup();
+    return this->completion_result();
   }
 };
 }  // namespace faio::io::detail

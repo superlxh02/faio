@@ -23,18 +23,18 @@ namespace faio::runtime::detail::timer {
  */
 
 template <class Indices>
-struct variant_wheel_type;
+struct variant_wheel_type_t;
 
 /** @brief 按层级索引生成时间轮类型的类型特征。 */
 template <std::size_t... N>
-struct variant_wheel_type<std::index_sequence<N...>> {
-  using type = std::variant<std::monostate, std::unique_ptr<timer_wheel<N>>...>;
+struct variant_wheel_type_t<std::index_sequence<N...>> {
+  using type = std::variant<std::monostate, std::unique_ptr<TimerWheel<N>>...>;
 };
 
 /** @brief 分层时间轮类型构造器。 */
 template <std::size_t N>
-struct variant_wheel_builder {
-  using type = typename variant_wheel_type<
+struct variant_wheel_builder_t {
+  using type = typename variant_wheel_type_t<
       std::make_index_sequence<N>>::type; /**< 仅形成类型，不为类型查询实例化构造及析构。 */
 };
 
@@ -48,42 +48,42 @@ struct variant_wheel_builder {
  * - 主要操作接口为 add_task、remove_task 和 poll。
  */
 
-class timer;
+class Timer;
 
 /** @brief 运行时定时器。 */
-class timer {
+class Timer {
  public:
   /**
    * @brief stop_callback 可从其他线程调用；只记录请求，时间轮本身仍由所属 worker
    * 修改。
    */
-  void request_prune() noexcept { _cancel_requests.fetch_add(1, std::memory_order_release); }
+  void request_prune() noexcept { cancel_requests_.fetch_add(1, std::memory_order_release); }
 
   /** @brief 禁止复制构造运行时定时器。 */
-  timer(const timer&) = delete;
+  Timer(const Timer&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  timer& operator=(const timer&) = delete;
+  Timer& operator=(const Timer&) = delete;
 
   /** @brief 禁止移动构造运行时定时器。 */
-  timer(timer&&) = delete;
+  Timer(Timer&&) = delete;
 
   /** @brief 禁止移动赋值。 */
-  timer& operator=(timer&&) = delete;
+  Timer& operator=(Timer&&) = delete;
 
   /** @brief 构造运行时定时器。 */
-  explicit timer(bool bind_thread = true) {
+  explicit Timer(bool bind_thread = true) {
     if (bind_thread)
-      ::faio::detail::current_thread_context().io.timer = this;
+      ::faio::detail::current_thread_context().io_.timer_ = this;
     faio::log::logger().debug("Timer: initialized at thread");
   }
 
   /** @brief 销毁运行时定时器。 */
-  ~timer() {
+  ~Timer() {
     if (auto* context = ::faio::detail::try_current_thread_context();
-        context && context->io.timer == this)
-      context->io.timer = nullptr;
-    faio::log::logger().debug("Timer: destroyed, entries remaining={}", _num_entries);
+        context && context->io_.timer_ == this)
+      context->io_.timer_ = nullptr;
+    faio::log::logger().debug("Timer: destroyed, entries remaining={}", num_entries_);
   }
 
  public:
@@ -95,8 +95,8 @@ class timer {
    */
   auto add_task(std::chrono::steady_clock::time_point deadline,
                 std::coroutine_handle<> handle,
-                std::shared_ptr<std::atomic<unsigned char>> claim = {}) -> timer_task* {
-    auto task = std::make_unique<timer_task>(deadline, handle, std::move(claim));
+                std::shared_ptr<std::atomic<unsigned char>> claim = {}) -> TimerTask* {
+    auto task = std::make_unique<TimerTask>(deadline, handle, std::move(claim));
     auto* raw = task.get();
     add_task_impl(std::move(task));
     return raw;
@@ -107,8 +107,8 @@ class timer {
   auto add_task(std::chrono::steady_clock::time_point deadline,
                 std::coroutine_handle<> handle,
                 std::shared_ptr<std::atomic<unsigned char>> claim,
-                ::faio::detail::basic_resume_target<S> target) -> timer_task* {
-    auto task = std::make_unique<timer_task>(deadline, handle, std::move(claim), target);
+                ::faio::detail::BasicResumeTarget<S> target) -> TimerTask* {
+    auto task = std::make_unique<TimerTask>(deadline, handle, std::move(claim), target);
     auto* raw = task.get();
     add_task_impl(std::move(task));
     return raw;
@@ -118,17 +118,17 @@ class timer {
    * @brief 移除定时器任务
    * @param task 要移除的任务裸指针
    */
-  void remove_task(timer_task* task) {
+  void remove_task(TimerTask* task) {
     if (task == nullptr) {
       return;
     }
 
     auto now = std::chrono::steady_clock::now();
-    if (task->_deadline <= now) {
+    if (task->deadline_ <= now) {
       return;
     }
 
-    auto interval_ms = to_ms(task->_deadline - _start);
+    auto interval_ms = to_ms(task->deadline_ - start_);
 
     std::visit(
         [&](auto& wheel_ptr) {
@@ -136,14 +136,14 @@ class timer {
           if constexpr (!std::is_same_v<T, std::monostate>) {
             if (wheel_ptr) {
               wheel_ptr->remove_task(task, interval_ms);
-              if (_num_entries > 0) {
-                --_num_entries;
+              if (num_entries_ > 0) {
+                --num_entries_;
               }
               try_level_down();
             }
           }
         },
-        _root_wheel);
+        root_wheel_);
   }
 
   /**
@@ -151,10 +151,10 @@ class timer {
    * @param sink 所属线程的就绪接收端
    * @return 本次处理的到期任务数量
    */
-  template <ready_sink sink_type>
-  auto poll(sink_type& sink) -> std::size_t {
-    if (_cancel_requests.load(std::memory_order_acquire) != 0
-        && _cancel_requests.exchange(0, std::memory_order_acq_rel) != 0) {
+  template <ready_sink SinkType>
+  auto poll(SinkType& sink) -> std::size_t {
+    if (cancel_requests_.load(std::memory_order_acquire) != 0
+        && cancel_requests_.exchange(0, std::memory_order_acq_rel) != 0) {
       std::size_t removed = 0;
       std::visit(
           [&](auto& wheel_ptr) {
@@ -163,12 +163,12 @@ class timer {
               if (wheel_ptr)
                 removed = wheel_ptr->prune_cancelled();
           },
-          _root_wheel);
-      _num_entries -= std::min(_num_entries, removed);
+          root_wheel_);
+      num_entries_ -= std::min(num_entries_, removed);
       if (removed)
         try_level_down();
     }
-    if (_num_entries == 0) {
+    if (num_entries_ == 0) {
       return 0;
     }
 
@@ -187,16 +187,16 @@ class timer {
             }
           }
         },
-        _root_wheel);
+        root_wheel_);
 
     advance_start(elapsed);
 
     if (count > 0) {
-      _num_entries -= std::min(_num_entries, count);
+      num_entries_ -= std::min(num_entries_, count);
       try_level_down();
 
       faio::log::logger().trace(
-          "Timer::poll: processed {} tasks, {} remaining", count, _num_entries);
+          "Timer::poll: processed {} tasks, {} remaining", count, num_entries_);
     }
 
     return count;
@@ -208,7 +208,7 @@ class timer {
    */
   [[nodiscard]]
   auto next_deadline_ms() const noexcept -> std::size_t {
-    if (_num_entries == 0) {
+    if (num_entries_ == 0) {
       return std::numeric_limits<std::size_t>::max();
     }
 
@@ -228,7 +228,7 @@ class timer {
             }
           }
         },
-        _root_wheel);
+        root_wheel_);
 
     return expected;
   }
@@ -236,24 +236,24 @@ class timer {
   /** @brief 取得尚未完成的定时器任务数。 */
   [[nodiscard]]
   auto num_entries() const noexcept -> std::size_t {
-    return _num_entries;
+    return num_entries_;
   }
 
   /** @brief 判断定时器是否没有待处理任务。 */
   [[nodiscard]]
   auto empty() const noexcept -> bool {
-    return _num_entries == 0;
+    return num_entries_ == 0;
   }
 
  private:
   /** @brief 内部添加任务的统一实现 */
-  void add_task_impl(std::unique_ptr<timer_task>&& task) {
-    if (_num_entries == 0) {
-      _start = std::chrono::steady_clock::now();
-      _root_wheel = std::monostate{};
+  void add_task_impl(std::unique_ptr<TimerTask>&& task) {
+    if (num_entries_ == 0) {
+      start_ = std::chrono::steady_clock::now();
+      root_wheel_ = std::monostate{};
     }
 
-    auto interval_ms = to_ms(task->_deadline - _start);
+    auto interval_ms = to_ms(task->deadline_ - start_);
 
     ensure_capacity(interval_ms);
 
@@ -266,9 +266,9 @@ class timer {
             }
           }
         },
-        _root_wheel);
+        root_wheel_);
 
-    ++_num_entries;
+    ++num_entries_;
   }
 
   /**
@@ -276,12 +276,12 @@ class timer {
    * 如果当前层级不够，自动升级（level_up）
    */
   void ensure_capacity(std::size_t interval_ms) {
-    if (std::holds_alternative<std::monostate>(_root_wheel)) {
-      if (interval_ms < timer_wheel<0uz>::SPAN_MS) {
-        _root_wheel = std::make_unique<timer_wheel<0uz>>();
+    if (std::holds_alternative<std::monostate>(root_wheel_)) {
+      if (interval_ms < TimerWheel<0uz>::span_ms) {
+        root_wheel_ = std::make_unique<TimerWheel<0uz>>();
         return;
       }
-      _root_wheel = std::make_unique<timer_wheel<0uz>>();
+      root_wheel_ = std::make_unique<TimerWheel<0uz>>();
     }
 
     ensure_capacity_visit(interval_ms);
@@ -294,19 +294,19 @@ class timer {
           using T = std::decay_t<decltype(wheel_ptr)>;
           if constexpr (!std::is_same_v<T, std::monostate>) {
             if (wheel_ptr) {
-              using wheel_type = std::remove_reference_t<decltype(*wheel_ptr)>;
-              if (interval_ms >= wheel_type::SPAN_MS) {
+              using WheelType = std::remove_reference_t<decltype(*wheel_ptr)>;
+              if (interval_ms >= WheelType::span_ms) {
                 level_up_variant(interval_ms);
               }
             }
           }
         },
-        _root_wheel);
+        root_wheel_);
   }
 
   /** @brief 将根时间轮升级一级 */
   void level_up_variant(std::size_t interval_ms) {
-    auto idx = _root_wheel.index();
+    auto idx = root_wheel_.index();
 
     level_up_dispatch(interval_ms, idx);
   }
@@ -316,22 +316,22 @@ class timer {
     [&]<std::size_t... Is>(std::index_sequence<Is...>) {
       (
           [&] {
-            constexpr std::size_t LEVEL = Is;
-            constexpr std::size_t VARIANT_IDX = LEVEL + 1;
-            if (current_idx == VARIANT_IDX) {
-              if constexpr (LEVEL < MAX_LEVEL) {
-                auto& current_wheel = std::get<VARIANT_IDX>(_root_wheel);
+            constexpr std::size_t level = Is;
+            constexpr std::size_t variant_idx = level + 1;
+            if (current_idx == variant_idx) {
+              if constexpr (level < max_level) {
+                auto& current_wheel = std::get<variant_idx>(root_wheel_);
                 auto new_wheel = current_wheel->level_up(std::move(current_wheel));
-                _root_wheel = std::move(new_wheel);
+                root_wheel_ = std::move(new_wheel);
 
                 ensure_capacity_visit(interval_ms);
               } else {
-                faio::log::logger().error("Timer: cannot level_up beyond MAX_LEVEL={}", MAX_LEVEL);
+                faio::log::logger().error("Timer: cannot level_up beyond MAX_LEVEL={}", max_level);
               }
             }
           }(),
           ...);
-    }(std::make_index_sequence<MAX_LEVEL + 1>{});
+    }(std::make_index_sequence<max_level + 1>{});
   }
 
   /**
@@ -340,13 +340,13 @@ class timer {
    * TimerWheel<0> 是最底层，不可再降级
    */
   void try_level_down() {
-    auto idx = _root_wheel.index();
+    auto idx = root_wheel_.index();
     if (idx <= 1) {
       if (idx == 1) {
-        auto& wheel_ptr = std::get<1>(_root_wheel);
+        auto& wheel_ptr = std::get<1>(root_wheel_);
         if (wheel_ptr && wheel_ptr->empty()) {
           wheel_ptr.reset();
-          _root_wheel = std::monostate{};
+          root_wheel_ = std::monostate{};
         }
       }
       return;
@@ -357,25 +357,25 @@ class timer {
 
   /** @brief 编译期分发降级逻辑 */
   void level_down_dispatch() {
-    auto idx = _root_wheel.index();
+    auto idx = root_wheel_.index();
     [&]<std::size_t... Is>(std::index_sequence<Is...>) {
       (
           [&] {
-            constexpr std::size_t LEVEL = Is;
-            constexpr std::size_t VARIANT_IDX = LEVEL + 1;
-            if constexpr (LEVEL >= 1 && LEVEL <= MAX_LEVEL) {
-              if (idx == VARIANT_IDX) {
-                auto& wheel_ptr = std::get<VARIANT_IDX>(_root_wheel);
+            constexpr std::size_t level = Is;
+            constexpr std::size_t variant_idx = level + 1;
+            if constexpr (level >= 1 && level <= max_level) {
+              if (idx == variant_idx) {
+                auto& wheel_ptr = std::get<variant_idx>(root_wheel_);
                 if (!wheel_ptr) {
                   return;
                 }
                 if (wheel_ptr->empty()) {
                   wheel_ptr.reset();
-                  _root_wheel = std::monostate{};
+                  root_wheel_ = std::monostate{};
                 } else if (wheel_ptr->can_level_down()) {
                   auto child = wheel_ptr->level_down();
                   if (child) {
-                    _root_wheel = std::move(child);
+                    root_wheel_ = std::move(child);
                     try_level_down();
                   }
                 }
@@ -383,7 +383,7 @@ class timer {
             }
           }(),
           ...);
-    }(std::make_index_sequence<MAX_LEVEL + 1>{});
+    }(std::make_index_sequence<max_level + 1>{});
   }
 
   /**
@@ -398,28 +398,28 @@ class timer {
           using T = std::decay_t<decltype(wheel_ptr)>;
           if constexpr (!std::is_same_v<T, std::monostate>) {
             if (wheel_ptr) {
-              using wheel_type = std::remove_reference_t<decltype(*wheel_ptr)>;
-              if constexpr (std::is_same_v<wheel_type, timer_wheel<0uz>>) {
+              using WheelType = std::remove_reference_t<decltype(*wheel_ptr)>;
+              if constexpr (std::is_same_v<WheelType, TimerWheel<0uz>>) {
                 wheel_ptr->rotate(ms);
-                _start += std::chrono::milliseconds(ms);
+                start_ += std::chrono::milliseconds(ms);
               } else {
-                auto slots_to_rotate = ms >> wheel_type::CHILD_SHIFT;
+                auto slots_to_rotate = ms >> WheelType::child_shift;
                 if (slots_to_rotate > 0) {
                   wheel_ptr->rotate(slots_to_rotate);
-                  _start += std::chrono::milliseconds(slots_to_rotate << wheel_type::CHILD_SHIFT);
+                  start_ += std::chrono::milliseconds(slots_to_rotate << WheelType::child_shift);
                 }
               }
             }
           }
         },
-        _root_wheel);
+        root_wheel_);
   }
 
   /** @brief 计算自启动以来经过的毫秒数 */
   [[nodiscard]]
   auto elapsed_ms() const noexcept -> std::size_t {
     auto now = std::chrono::steady_clock::now();
-    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(now - _start);
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(now - start_);
     return static_cast<std::size_t>(duration.count());
   }
 
@@ -430,14 +430,14 @@ class timer {
   }
 
  private:
-  std::chrono::steady_clock::time_point _start{
+  std::chrono::steady_clock::time_point start_{
       std::chrono::steady_clock::
           now()};              /**< 当前根轮第 0 槽的基准时间，始终与该层级的旋转跨度一致。 */
-  std::size_t _num_entries{0}; /**< 当前活跃的定时器任务数 */
-  std::atomic<std::size_t> _cancel_requests{
+  std::size_t num_entries_{0}; /**< 当前活跃的定时器任务数 */
+  std::atomic<std::size_t> cancel_requests_{
       0}; /**< 跨线程取消请求计数，所属线程据此按需清理时间轮。 */
-  variant_wheel_builder<MAX_LEVEL + 1uz>::type
-      _root_wheel{}; /**< 根时间轮（variant 存储，支持不同层级） */
+  variant_wheel_builder_t<max_level + 1uz>::type
+      root_wheel_{}; /**< 根时间轮（variant 存储，支持不同层级） */
 };
 }  // namespace faio::runtime::detail::timer
 #endif

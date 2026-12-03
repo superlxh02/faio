@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="faio 是跨平台的 C++23 异步 I/O 库，提供协程任务、运行时、网络与文件操作，可通过头文件集成或使用 faio 模块支持。"
+      content="faio 是基于现代 C++ 的高性能跨平台异步 I/O 运行时，涵盖任务调度、网络、文件与同步原语，支持头文件引入或模块导入。"
     />
     <meta name="theme-color" content="#0d0d12" />
     <meta property="og:title" content="faio — 现代 C++ 的异步运行时" />
     <meta
       property="og:description"
-      content="C++23 协程、跨平台 I/O 与结构化并发。可通过头文件集成或使用 faio 模块支持。"
+      content="C++23 协程、跨平台 I/O 与结构化并发，支持头文件引入或模块导入。"
     />
     <title>faio — 现代 C++ 的异步运行时</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
@@ -91,11 +91,10 @@
         <div class="shell hero-inner">
           <h1>
             <span class="hero-title-lead">现代 C++ 的异步答案</span><br />
-            <span class="hero-title-sub">以协程构建统一可靠的异步应用</span>
+            <span class="hero-title-sub">统一以协程构建可靠高性能的异步应用</span>
           </h1>
           <p class="hero-subtitle">
-            faio 是基于 C++23 协程的跨平台异步 I/O 库，提供任务、运行时、网络与文件操作。
-            可通过头文件集成或使用 faio 模块支持。
+            基于现代 C++ 的高性能跨平台异步 I/O 运行时，涵盖任务调度、网络、文件与同步原语。
           </p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="book/getting-started.html"
@@ -112,31 +111,25 @@
           <article class="feature-card fc-easy" data-reveal>
             <h2>易用</h2>
             <p>
-              用 <code>faio::task&lt;T&gt;</code> 与 <code>co_await</code> 组织异步任务。
-              使用<a href="book/getting-started.html#faio-模块支持">faio 模块支持</a>时，
-              通过 <code>import faio;</code> 导入稳定 API。
+              统一以 <code>faio::Task&lt;T&gt;</code> 构建异步应用，统一使用 C++ 协程关键字，以同步风格编写异步逻辑；使用<a href="book/getting-started.html#faio-模块支持">模块方式</a>，<code>import faio;</code> 直接导入。
             </p>
           </article>
           <article class="feature-card fc-perf" data-reveal>
             <h2>高性能</h2>
             <p>
-              基于现代 C++
-              编写，提供多线程任务窃取调度器，充分利用多核并行能力，并且针对性优化了协程帧内存分配。
+              内置多线程工作窃取调度器，充分榨干多核性能，并针对协程帧内存分配做了专项优化。
             </p>
           </article>
           <article class="feature-card fc-flexible" data-reveal>
             <h2>灵活</h2>
             <p>
-              运行时提供单线程和多线程两种模式；任务提供可配置属性，如是否可被窃取、是否绑核运行。
+              运行时支持单线程与多线程两种模式按需切换；任务可细粒度配置调度属性，支持禁用窃取或指定绑核运行。
             </p>
           </article>
           <article class="feature-card fc-safe" data-reveal>
             <h2>安全</h2>
             <p>
-              遵循现代 C++ 的 RAII 开发原则进行内存管理；错误处理统一采用
-              <code>std::expected</code>，并且
-              <code>faio::task&lt;T&gt;</code>
-              提供了完善的异常处理链和错误处理链，支持任务的协作取消。
+              全生命周期遵循 RAII 资源管理；统一以 <code>std::expected</code> 传递错误，配合 <code>faio::Task&lt;T&gt;</code> 完整的错误/异常传播链与协作取消机制，杜绝资源泄漏与静默失败。
             </p>
           </article>
         </div>
@@ -151,10 +144,10 @@
             <span class="user-logo" data-reveal>工作窃取</span>
             <span class="user-logo" data-reveal>协作取消</span>
             <span class="user-logo" data-reveal>结构化并发</span>
-            <span class="user-logo" data-reveal>类型安全错误</span>
+            <span class="user-logo" data-reveal>Expected 错误处理</span>
             <span class="user-logo" data-reveal>完成语义 I/O</span>
             <span class="user-logo" data-reveal>零成本抽象</span>
-            <span class="user-logo" data-reveal>协程帧内存优化</span>
+            <span class="user-logo" data-reveal>低开销协程帧</span>
           </nav>
         </div>
       </section>
@@ -166,10 +159,19 @@
             <div class="code-tabs" role="tablist" aria-label="代码示例">
               <button
                 role="tab"
-                id="tab-cpp"
+                id="tab-exp"
                 aria-selected="true"
+                aria-controls="panel-exp"
+                data-code-tab="exp"
+              >
+                C++26 <span>实验入口</span></button
+              ><button
+                role="tab"
+                id="tab-cpp"
+                aria-selected="false"
                 aria-controls="panel-cpp"
                 data-code-tab="cpp"
+                tabindex="-1"
               >
                 C++ <span>Hello world</span></button
               ><button
@@ -188,28 +190,43 @@
           <div class="code-source">
             <div
               role="tabpanel"
+              id="panel-exp"
+              aria-labelledby="tab-exp"
+              tabindex="0"
+            >
+              <pre><code><span class="preproc">#include</span> <span class="include">&lt;meta&gt;</span>
+<span class="keyword">import</span> faio.experimental;
+<span class="preproc">#include</span> <span class="include">&lt;faio-module/entry.hpp&gt;</span>
+
+[[= <span class="namespace">faio</span>::<span class="namespace">experimental</span>::<span class="function">main</span>(app)]]
+[[= <span class="namespace">faio</span>::<span class="namespace">experimental</span>::<span class="type">runtime_options_t</span>{
+    .mode_ = <span class="namespace">faio</span>::<span class="namespace">runtime</span>::<span class="namespace">Mode</span>::MULTI_THREAD,
+    .workers_ = <span class="number">4</span>,
+    .max_blocking_threads_ = <span class="number">16</span>,
+    .blocking_keep_alive_ms_ = <span class="number">5000</span>,
+    .blocking_queue_limit_ = <span class="number">1024</span>}]]
+<span class="namespace">faio</span>::<span class="type">Task</span>&lt;<span class="type">int</span>&gt; <span class="function">app</span>(<span class="type">int</span>, <span class="type">char</span>**) {
+  <span class="keyword async">co_await</span> <span class="namespace">faio</span>::<span class="namespace">stdio</span>::<span class="function">println</span>(<span class="string">&quot;Hello, world!&quot;</span>);
+  <span class="keyword async">co_return</span> <span class="number">0</span>;
+}</code></pre>
+            </div>
+            <div
+              role="tabpanel"
               id="panel-cpp"
               aria-labelledby="tab-cpp"
               tabindex="0"
+              hidden
             >
               <!-- QUICKSTART_CODE -->
-              <pre><code><span class="keyword">#include</span> &lt;faio/faio.hpp&gt;
+              <pre><code><span class="preproc">#include</span> <span class="include">&lt;faio/faio.hpp&gt;</span>
 
-<span class="keyword">#include</span> &lt;chrono&gt;
-
-<span class="keyword">using</span> <span class="keyword">namespace</span> std::chrono_literals;
-
-faio::task&lt;<span class="keyword">void</span>&gt; hello() {
-  <span class="keyword">co_await</span> faio::time::sleep(<span class="number">10ms</span>);
-  faio::log::logger().info(<span class="string">&quot;Hello, world!&quot;</span>);
+<span class="namespace">faio</span>::<span class="type">Task</span>&lt;<span class="type">void</span>&gt; <span class="function">hello</span>() {
+  <span class="keyword async">co_await</span> <span class="namespace">faio</span>::<span class="namespace">stdio</span>::<span class="function">println</span>(<span class="string">&quot;Hello, world!&quot;</span>);
+  <span class="keyword async">co_return</span>;
 }
 
-faio::task&lt;<span class="keyword">void</span>&gt; run() {
-  <span class="keyword">co_await</span> faio::join(hello());
-}
-
-<span class="keyword">int</span> main() {
-  faio::block_on(run());
+<span class="type">int</span> <span class="function">main</span>() {
+  <span class="namespace">faio</span>::<span class="function">block_on</span>(<span class="function">hello</span>());
 }</code></pre>
               <!-- /QUICKSTART_CODE -->
             </div>
@@ -229,9 +246,7 @@ faio::task&lt;<span class="keyword">void</span>&gt; run() {
 <span class="keyword">#include</span> &lt;string&gt;
 <span class="keyword">#include</span> &lt;utility&gt;
 
-<span class="keyword">namespace</span> {
-
-faio::task&lt;<span class="keyword">void</span>&gt; echo_connection(faio::net::tcp_stream stream) {
+faio::Task&lt;<span class="keyword">void</span>&gt; echo_connection(faio::net::TcpStream stream) {
   std::array&lt;char, <span class="number">4096</span>&gt; buffer{};
   for (;;) {
     <span class="keyword">const</span> <span class="keyword">auto</span> count = <span class="keyword">co_await</span> stream.read(buffer);
@@ -249,8 +264,8 @@ faio::task&lt;<span class="keyword">void</span>&gt; echo_connection(faio::net::t
   }
 }
 
-faio::task&lt;<span class="keyword">int</span>&gt; serve(std::string address) {
-  <span class="keyword">auto</span> listener = faio::net::tcp_listener::bind(address);
+faio::Task&lt;<span class="keyword">int</span>&gt; serve(std::string address) {
+  <span class="keyword">auto</span> listener = faio::net::TcpListener::bind(address);
   <span class="keyword">if</span> (!listener) {
     faio::log::logger().error(<span class="string">&quot;绑定 {} 失败：{}&quot;</span>, address, listener.error().message());
     <span class="keyword">co_return</span> <span class="number">1</span>;
@@ -265,7 +280,6 @@ faio::task&lt;<span class="keyword">int</span>&gt; serve(std::string address) {
     faio::log::logger().info(<span class="string">&quot;接受连接：{}&quot;</span>, accepted-&gt;second.to_string());
     faio::spawn_detached(echo_connection(std::move(accepted-&gt;first)));
   }
-}
 }
 
 <span class="keyword">int</span> main(<span class="keyword">int</span> argc, char** argv) {
@@ -293,79 +307,79 @@ faio::task&lt;<span class="keyword">int</span>&gt; serve(std::string address) {
             <div class="stack-menu-inner">
               <p class="menu-label">faio</p>
               <ul class="menu-list">
-                <li class="sm-modules"><a href="#stack-modules">C++20 模块</a></li>
-                <li class="sm-task"><a href="#stack-task">task 与调度</a></li>
+                <li class="sm-modules"><a href="#stack-modules">C++ 模块</a></li>
+                <li class="sm-task"><a href="#stack-task">Task 与调度</a></li>
                 <li class="sm-runtime"><a href="#stack-runtime">运行时</a></li>
                 <li class="sm-net"><a href="#stack-net">网络</a></li>
                 <li class="sm-fs"><a href="#stack-fs">文件</a></li>
                 <li class="sm-sync"><a href="#stack-sync">任务同步</a></li>
                 <li class="sm-tls"><a href="#stack-tls">TLS</a></li>
-                <li class="sm-process"><a href="#stack-process">进程</a></li>
+                <li class="sm-process"><a href="#stack-process">异步进程</a></li>
                 <li class="sm-experimental"><a href="#stack-experimental">实验层</a></li>
               </ul>
             </div>
           </aside>
           <div class="stack-cards">
             <article id="stack-modules" class="stack-card sc-modules" data-reveal>
-              <h2><img class="stack-icon" src="assets/stack/modules.svg" alt="" />C++20 模块</h2>
+              <h2><img class="stack-icon" src="assets/stack/modules.svg" alt="" />C++ 模块</h2>
               <p>
-                支持 C++20 模块，通过 <code>import faio;</code> 导入。
+                支持 C++20 模块，通过 <code>import faio;</code> 一站式导入，也可按需导入子模块。
               </p>
               <p class="learn-more"><a href="book/getting-started.html#faio-模块支持">faio 模块支持 →</a></p>
             </article>
             <article id="stack-task" class="stack-card sc-task" data-reveal>
-              <h2><img class="stack-icon" src="assets/stack/task.svg" alt="" />task 与调度</h2>
+              <h2><img class="stack-icon" src="assets/stack/task.svg" alt="" />Task 与调度</h2>
               <p>
-                <code>faio::task&lt;T&gt;</code> 是最基本的并发与调度单元，惰性创建、移动独占。提供丰富的并发组合、协作取消与调度属性设置。
+                以惰性创建、移动独占的 <code>faio::Task&lt;T&gt;</code> 为核心并发单元，内置多种并发组合原语、协作取消与调度属性控制。
               </p>
               <p class="learn-more"><a href="book/topics/task.html">了解更多 →</a></p>
             </article>
             <article id="stack-runtime" class="stack-card sc-runtime" data-reveal>
               <h2><img class="stack-icon" src="assets/stack/runtime.svg" alt="" />运行时</h2>
               <p>
-                提供多线程工作窃取与单线程两种运行模式，支持配置 worker 数量、阻塞任务上限与文件服务线程，并可按策略有序停机。
+                支持多线程工作窃取与单线程模式，可灵活配置 worker 线程数、阻塞池上限与文件服务线程，并支持优雅停机策略。
               </p>
               <p class="learn-more"><a href="book/api/runtime.html">了解更多 →</a></p>
             </article>
             <article id="stack-net" class="stack-card sc-net" data-reveal>
               <h2><img class="stack-icon" src="assets/stack/network.svg" alt="" />网络</h2>
               <p>
-                提供 TCP、UDP、Unix 域套接字与地址解析，网络失败以 <code>expected</code> 返回，I/O 操作支持设置超时。
+                覆盖 TCP、UDP、Unix 域套接字与域名/地址解析；I/O 操作原生支持超时控制，错误统一通过 <code>Expected&lt;T&gt;</code> 返回。
               </p>
               <p class="learn-more"><a href="book/tutorial/tcp-echo-server.html">了解更多 →</a></p>
             </article>
             <article id="stack-fs" class="stack-card sc-fs" data-reveal>
               <h2><img class="stack-icon" src="assets/stack/filesystem.svg" alt="" />文件</h2>
               <p>
-                提供异步文件与目录操作，支持缓冲读写与显式偏移，句柄移动独占，文件读写不占用协程 worker。
+                异步读写文件与目录，支持缓冲读写及显式偏移；文件句柄移动独占，底层由专用线程池承接，不阻塞协程 worker。
               </p>
               <p class="learn-more"><a href="book/api/filesystem.html">了解更多 →</a></p>
             </article>
             <article id="stack-sync" class="stack-card sc-sync" data-reveal>
               <h2><img class="stack-icon" src="assets/stack/sync.svg" alt="" />任务同步</h2>
               <p>
-                提供互斥、条件变量、信号量、闩、屏障与有界通道，等待期间挂起任务而不阻塞线程，唤醒后回到原调度上下文。
+                包含互斥锁、条件变量、信号量、闩（Latch）、屏障（Barrier）与有界通道；等待时仅挂起协程而不阻塞线程，唤醒后自动恢复原调度上下文。
               </p>
               <p class="learn-more"><a href="book/api/sync.html">了解更多 →</a></p>
             </article>
             <article id="stack-tls" class="stack-card sc-tls" data-reveal>
               <h2><img class="stack-icon" src="assets/stack/tls.svg" alt="" />TLS</h2>
               <p>
-                为已建立的流提供加密封装，握手与字节读写沿用同一套异步接口。客户端始终验证证书链与主机名，并支持 ALPN 协商。
+                为已建连的流提供透明加密封装，握手与读写沿用统一异步接口；默认强制校验客户端证书链与主机名，并支持 ALPN 协议协商。
               </p>
               <p class="learn-more"><a href="book/api/tls.html">了解更多 →</a></p>
             </article>
             <article id="stack-process" class="stack-card sc-process" data-reveal>
               <h2><img class="stack-icon" src="assets/stack/process.svg" alt="" />异步进程</h2>
               <p>
-                提供 <code>command</code> 描述程序、参数与标准 IO，支持 <code>spawn()</code> 启动子进程、<code>output()</code> 捕获输出与超时终止。
+                通过 <code>Command</code> 编排子进程参数与标准 I/O，支持 <code>spawn()</code> 异步派生、<code>output()</code> 捕获输出及超时自动终止。
               </p>
               <p class="learn-more"><a href="book/api/process.html">了解更多 →</a></p>
             </article>
             <article id="stack-experimental" class="stack-card sc-experimental" data-reveal>
               <h2><img class="stack-icon" src="assets/stack/experimental.svg" alt="" />实验层</h2>
               <p>
-                提供 C++26 注解入口，免去传统 main 函数，改用协程作为程序起点；同时支持与 std::execution Sender/Receiver 接口的互操作。
+                探索 C++26 注解入口，无需手写传统 <code>main</code> 函数即可直接以协程启动程序；并支持与 <code>std::execution</code> Sender/Receiver 生态互操作。
               </p>
               <p class="learn-more"><a href="book/api/experimental.html">了解更多 →</a></p>
             </article>
@@ -377,9 +391,9 @@ faio::task&lt;<span class="keyword">int</span>&gt; serve(std::string address) {
       <section class="closing">
         <div class="shell closing-inner">
           <span class="section-kicker">GET STARTED</span>
-          <h2>先把 quickstart 跑起来。</h2>
+          <h2>几分钟跑通你的第一个异步程序。</h2>
           <a class="btn btn-primary" href="book/getting-started.html"
-            >开始构建 <span aria-hidden="true">→</span></a
+            >立即上手 <span aria-hidden="true">→</span></a
           >
           <div class="install-command">
             <code>git clone https://github.com/superlxh02/faio.git</code
@@ -397,7 +411,7 @@ faio::task&lt;<span class="keyword">int</span>&gt; serve(std::string address) {
             >faio</span
           ></a
         >
-        <p>Fast Async I/O · 基于现代C++构建的异步IO基础设施</p>
+        <p>Fast Async I/O · 基于现代 C++ 构建的异步 I/O 基础设施</p>
         <nav aria-label="页脚导航">
           <a href="book/api/">文档</a
           ><a href="api/">API 参考</a

@@ -15,7 +15,8 @@ def main():
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     excluded = {'.git', '.idea', '.vscode', '.history', '.workbuddy', '.rkdev', '.cache',
-                '.clice', '.tmp', '.zed', '.xmake', 'gcm.cache', '_deps', 'CMakeFiles',
+                '.agent', '.agents', '.claude', '.backup', '.clice', '.tmp', '.zed',
+                '.zed.rkdev', '.xmake', 'gcm.cache', '_deps', 'CMakeFiles',
                 'node_modules', 'dist', 'target', '__pycache__', 'vcpkg_installed',
                 '开发过程文档', '阅读笔记'}
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -38,7 +39,9 @@ def main():
                 path = Path(current) / filename
                 if path.resolve() in generated: continue
                 relative = path.relative_to(repo)
-                if path.name in {'.DS_Store', 'clice.toml', 'CMakeUserPresets.json', 'compile_commands.json'}:
+                if path.name in {'.DS_Store', '.clangd', 'clice.toml', 'skills-lock.json',
+                                 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md',
+                                 'CMakeUserPresets.json', 'compile_commands.json'}:
                     continue
                 if path.suffix in {'.o', '.obj', '.exe', '.a', '.dylib', '.so', '.pyc', '.pcm', '.ifc', '.gcm'}:
                     continue

@@ -25,19 +25,19 @@
 
 namespace faio::runtime::detail {
 /** @brief 工作线程事件循环，组合本地调度与 I/O；调度队列和窃取算法由调度器管理。 */
-class worker {
+class Worker {
  public:
   /** @brief I/O 引擎先构造，再登记本地调度器，保证被注册的唤醒端始终有效。 */
-  worker(shared& shared_state, std::size_t worker_id)
+  Worker(Shared& shared_state, std::size_t worker_id)
       : shared_(shared_state),
         worker_id_(worker_id),
         io_engine_(shared_state.config(), true, shared_state.io_services()),
-        io_waker_(*io_engine_.context().domain()),
+        io_waker_(*::faio::io::detail::context_domain(io_engine_.context())),
         scheduler_(shared_state.scheduler(),
                    worker_id,
-                   shared_state.config()._global_queue_interval,
-                   basic_worker_waker_ref{io_waker_},
-                   shared_state.config()._no_stealing_queue_capacity),
+                   shared_state.config().global_queue_interval_,
+                   BasicWorkerWakerRef{io_waker_},
+                   shared_state.config().no_stealing_queue_capacity_),
         binding_(shared_state.scheduler_reference(),
                  shared_state.task_lifetime_reference(),
                  scheduler_.local_state(),
@@ -48,21 +48,21 @@ class worker {
                  &shared_state.external_host()
 #endif
                      ,
-                 shared_state.config()._worker_cpus.empty()
+                 shared_state.config().worker_cpus_.empty()
                      ? -1
-                     : shared_state.config()._worker_cpus[worker_id]),
+                     : shared_state.config().worker_cpus_[worker_id]),
         thread_guard_(binding_) {
     shared_.register_io(worker_id_, io_engine_.context());
   }
 
   /** @brief 禁止复制构造工作线程。 */
-  worker(const worker&) = delete;
+  Worker(const Worker&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  worker& operator=(const worker&) = delete;
+  Worker& operator=(const Worker&) = delete;
 
   /** @brief 先确保所有事件循环都停止，再按成员逆序撤销绑定、注销队列并销毁 I/O。 */
-  ~worker() { shared_.synchronize_worker_exit(); }
+  ~Worker() { shared_.synchronize_worker_exit(); }
 
   /**
    * @brief 驱动就绪协程与 I/O；调度算法由 local_scheduler 负责。
@@ -71,14 +71,14 @@ class worker {
    * 休眠再复查所有就绪来源，防止工作发布与内核等待之间丢失唤醒。
    */
   void run() {
-    ::faio::detail::large_frame_pool_binding large_frames{shared_.frame_pool()};
-    ::faio::detail::coroutine_frame_cache_scope frame_cache;
+    ::faio::detail::LargeFramePoolBinding large_frames{shared_.frame_pool()};
+    ::faio::detail::CoroutineFrameCacheScope frame_cache;
     faio::log::logger().debug("worker {} started", worker_id_);
     while (!shutdown_) {
       ++tick_;
       global_check_pending_ =
-          global_check_pending_ || tick_ % shared_.config()._global_queue_interval == 0;
-      if (tick_ % shared_.config()._io_interval == 0) {
+          global_check_pending_ || tick_ % shared_.config().global_queue_interval_ == 0;
+      if (tick_ % shared_.config().io_interval_ == 0) {
         drive_io();
         shutdown_ = shared_.scheduler().closed();
         if (shutdown_)
@@ -127,7 +127,7 @@ class worker {
 #endif
         continue;
       }
-      if (scheduler_.is_searching() && idle_turns_ < shared_.config()._idle_spin_count) {
+      if (scheduler_.is_searching() && idle_turns_ < shared_.config().idle_spin_count_) {
         ++idle_turns_;
         util::cpu_relax();
         continue;
@@ -144,7 +144,7 @@ class worker {
   void execute(std::coroutine_handle<> task) {
     scheduler_.before_execute();
     auto poll_budget = scheduler_.begin_execution();
-    ::faio::detail::scoped_task_context context{::faio::detail::task_context{}};
+    ::faio::detail::ScopedTaskContext context{::faio::detail::task_context_t{}};
     task.resume();
   }
 
@@ -171,7 +171,7 @@ class worker {
   /**  @brief local/steal 的共用恢复前检查；true 表示驱动后确认已经关闭。 */
   bool refresh_io_before_execute() {
     if (io_budget_.refresh_before_execute(
-            shared_.config()._max_io_delay,
+            shared_.config().max_io_delay_,
             [] { return std::chrono::steady_clock::now(); },
             [this] { (void)drive_io_impl(); })) {
       shutdown_ = shared_.scheduler().closed();
@@ -208,20 +208,20 @@ class worker {
     shutdown_ = true;
   }
 
-  shared& shared_;            /**< 借用先构造、后销毁的 runtime 共享组件。 */
-  std::size_t worker_id_;     /**< 当前工作线程的稳定编号。 */
-  io_engine io_engine_;       /**< 所属线程的 I/O 引擎及底层唤醒端。 */
-  io_worker_waker io_waker_;  /**< 具体 IO 域唤醒端，寿命覆盖本地注册。 */
-  local_scheduler scheduler_; /**< 拥有本地队列，借用 shared 的调度域。 */
-  ::faio::detail::execution_thread_binding<> binding_;  /**< 稳定的通用线程绑定，借用上述成员。 */
-  ::faio::detail::execution_thread_guard thread_guard_; /**< 成对安装和恢复唯一调度 TLS 入口。 */
-  worker_io_budget io_budget_{
+  Shared& shared_;                                   /**< 借用先构造、后销毁的 runtime 共享组件。 */
+  std::size_t worker_id_;                            /**< 当前工作线程的稳定编号。 */
+  IoEngine io_engine_;                               /**< 所属线程的 I/O 引擎及底层唤醒端。 */
+  IoWorkerWaker io_waker_;                           /**< 具体 IO 域唤醒端，寿命覆盖本地注册。 */
+  LocalScheduler scheduler_;                         /**< 拥有本地队列，借用 shared 的调度域。 */
+  ::faio::detail::ExecutionThreadBinding<> binding_; /**< 稳定的通用线程绑定，借用上述成员。 */
+  ::faio::detail::ExecutionThreadGuard thread_guard_; /**< 成对安装和恢复唯一调度 TLS 入口。 */
+  WorkerIoBudget io_budget_{
       std::chrono::steady_clock::
           now()}; /**< 单个工作线程私有的保守时间基准，不使用共享原子变量，也不记录待补偿的时间状态。 */
   std::uint32_t tick_{0}; /**< 事件循环轮次，用于 I/O 和全局队列公平性。 */
   bool shutdown_{false};  /**< 周期或入睡时刷新，热路径不反复读取关闭原子。 */
 #if defined(FAIO_EXPERIMENTAL_HAS_EXECUTION) && FAIO_EXPERIMENTAL_HAS_EXECUTION
-  execution_driver execution_;
+  ExecutionDriver execution_;
 #endif
   bool global_check_pending_{}; /**< 已到期但尚未执行的全局队列公平性检查。 */
   std::uint32_t idle_turns_{0}; /**< 连续空闲轮询次数，有工作时归零。 */

@@ -9,7 +9,7 @@
 
 namespace faio {
 /** @brief 用户任务的默认参数只在此前置声明给出，避免实现头重复声明。 */
-template <class T = void, class S = default_scheduler>
-class task;
+template <class T = void, class S = DefaultScheduler>
+class Task;
 }  // namespace faio
 #endif

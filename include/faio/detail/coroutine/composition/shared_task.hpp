@@ -8,65 +8,65 @@
 
 namespace faio {
 template <class T, class S>
-class shared_task;
+class SharedTask;
 
 /** @brief 持有共享终态，在对象的生命周期内提供只读结果。 */
-template <class T, class S = default_scheduler>
-class shared_result {
+template <class T, class S = DefaultScheduler>
+class SharedResult {
  public:
   /** @brief 取得稳定结果的引用，不复制结果；失败时可重复抛出异常。 */
-  const detail::handle_value<T>& value() const& {
-    if (state_->failure)
-      std::rethrow_exception(state_->failure);
-    return *state_->value;
+  const detail::HandleValue<T>& value() const& {
+    if (state_->failure_)
+      std::rethrow_exception(state_->failure_);
+    return *state_->value_;
   }
 
-  const detail::handle_value<T>& value() const&& = delete;
+  const detail::HandleValue<T>& value() const&& = delete;
 
   /** @brief 查询已发布异常。 */
-  std::exception_ptr exception() const noexcept { return state_->failure; }
+  std::exception_ptr exception() const noexcept { return state_->failure_; }
 
  private:
-  friend class shared_task<T, S>;
+  friend class SharedTask<T, S>;
 
-  explicit shared_result(std::shared_ptr<detail::shared_task_state<T, S>> state) noexcept
+  explicit SharedResult(std::shared_ptr<detail::SharedTaskState<T, S>> state) noexcept
       : state_(std::move(state)) {}
 
-  std::shared_ptr<detail::shared_task_state<T, S>> state_;
+  std::shared_ptr<detail::SharedTaskState<T, S>> state_;
 };
 
 /** @brief 可复制的共享观察句柄。等待不可单独取消，生产者仍受原任务组的停止策略约束。 */
-template <class T, class S = default_scheduler>
-class [[nodiscard]] shared_task {
+template <class T, class S = DefaultScheduler>
+class [[nodiscard]] SharedTask {
  public:
   /**
    * @brief 按原生事件协议等待，取得持有结果的对象。
    * @details 支持同一静态调度器类型的调用者，并使用其自己的恢复目标。
    */
-  task<shared_result<T, S>, S> observe_uncancellable() const { return observe(state_); }
+  Task<SharedResult<T, S>, S> observe_uncancellable() const { return observe(state_); }
 
  private:
-  friend class basic_task_group_context<S>;
-  using state_type = detail::shared_task_state<T, S>;
+  friend class BasicTaskGroupContext<S>;
+  using StateType = detail::SharedTaskState<T, S>;
 
-  explicit shared_task(std::shared_ptr<state_type> state) noexcept : state_(std::move(state)) {}
+  explicit SharedTask(std::shared_ptr<StateType> state) noexcept : state_(std::move(state)) {}
 
-  static task<shared_result<T, S>, S> observe(std::shared_ptr<state_type> state) {
+  static Task<SharedResult<T, S>, S> observe(std::shared_ptr<StateType> state) {
     if (!state)
       throw std::logic_error("共享任务观察句柄为空");
-    co_await state->ready.wait();
-    co_return shared_result<T, S>{std::move(state)};
+    co_await state->ready_.wait();
+    co_return SharedResult<T, S>{std::move(state)};
   }
 
-  std::shared_ptr<state_type> state_;
+  std::shared_ptr<StateType> state_;
 };
 
 template <class S>
 template <class T>
-auto basic_task_group_context<S>::spawn_shared_uncancellable(task<T, S> child) {
-  using state_type = detail::shared_task_state<T, S>;
-  auto state = std::make_shared<state_type>();
-  (void)spawn_observed(state_type::produce(std::move(child), state));
-  return shared_task<T, S>{std::move(state)};
+auto BasicTaskGroupContext<S>::spawn_shared_uncancellable(Task<T, S> child) {
+  using StateType = detail::SharedTaskState<T, S>;
+  auto state = std::make_shared<StateType>();
+  (void)spawn_observed(StateType::produce(std::move(child), state));
+  return SharedTask<T, S>{std::move(state)};
 }
 }  // namespace faio

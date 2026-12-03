@@ -21,20 +21,20 @@ using namespace std::chrono_literals;
  * @param entered 工作开始的信号。
  * @param pending 保持未满足的等待条件，收到停止请求后等待抛出 operation_cancelled。
  */
-faio::task<void> wait_for_stop(std::stop_token& observed,
-                               faio::sync::latch& entered,
-                               faio::sync::latch& pending) {
+faio::Task<void> wait_for_stop(std::stop_token& observed,
+                               faio::sync::Latch& entered,
+                               faio::sync::Latch& pending) {
   observed = co_await faio::this_coro::stop_token();
   entered.count_down();
   co_await pending.wait();
 }
 
 /** @brief 用应用层持有的停止源取消一项已经开始的异步工作。 */
-faio::task<void> show_external_stop() {
+faio::Task<void> show_external_stop() {
   std::stop_source external;
   std::stop_token observed;
-  faio::sync::latch entered{1};
-  faio::sync::latch pending{1};
+  faio::sync::Latch entered{1};
+  faio::sync::Latch pending{1};
   auto job = faio::spawn(
       faio::with_stop_token(external.get_token(), wait_for_stop(observed, entered, pending)));
 
@@ -44,7 +44,7 @@ faio::task<void> show_external_stop() {
   const bool child_received_stop = observed.stop_requested() && !job.stop_token().stop_requested();
   try {
     co_await job;
-  } catch (const faio::operation_cancelled&) {
+  } catch (const faio::OperationCancelled&) {
     if (!child_received_stop)
       throw std::logic_error("外部令牌应只停止绑定它的工作");
     faio::log::logger().info("外部停止源已请求停止，等待任务句柄取得取消终态");
@@ -54,7 +54,7 @@ faio::task<void> show_external_stop() {
 }
 
 /** @brief 模拟已经可以完成的工作。 */
-faio::task<int> ready_value() {
+faio::Task<int> ready_value() {
   co_return 42;
 }
 
@@ -62,39 +62,39 @@ faio::task<int> ready_value() {
  * @brief 确认工作开始后计时，计时结束即触发截止。
  * @param started 计时器启动前要等待的信号。
  */
-faio::task<void> wait_for_deadline(faio::sync::latch& started) {
+faio::Task<void> wait_for_deadline(faio::sync::Latch& started) {
   co_await started.wait();
   co_await faio::time::sleep(20ms);
 }
 
 /** @brief 截止信号未触发，工作先发布成功结果。 */
-faio::task<void> show_work_wins() {
-  faio::sync::latch untriggered{1};
+faio::Task<void> show_work_wins() {
+  faio::sync::Latch untriggered{1};
   /** @brief 此处始终不给截止任务启动信号，工作分支的胜负不取决于线程调度速度。 */
   auto result = co_await faio::complete_before(ready_value(), wait_for_deadline(untriggered));
-  if (result.status() != faio::deadline_status::VALUE || result.take_value() != 42)
+  if (result.status() != faio::DeadlineStatus::VALUE || result.take_value() != 42)
     throw std::logic_error("预期工作先完成并交付 42");
   faio::log::logger().info("工作先完成：取得 42，截止等待也已退出");
 }
 
 /** @brief 截止先触发，等落选任务结束资源借用后再交付截止状态。 */
-faio::task<void> show_deadline_wins() {
-  faio::sync::latch work_started{1};
-  faio::sync::latch work_pending{1};
-  faio::sync::latch cleanup_started{1};
-  faio::sync::latch allow_cleanup{1};
+faio::Task<void> show_deadline_wins() {
+  faio::sync::Latch work_started{1};
+  faio::sync::Latch work_pending{1};
+  faio::sync::Latch cleanup_started{1};
+  faio::sync::Latch allow_cleanup{1};
   std::string_view buffer_use;
   bool work_cancelled = false;
 
   auto work = faio::with_cleanup(
-      [&]() -> faio::task<int> {
+      [&]() -> faio::Task<int> {
         buffer_use = "正在处理数据";
         work_started.count_down();
         co_await work_pending.wait();
         co_return 42;
       },
-      [&](const faio::task_exit& exit) -> faio::task<void> {
-        work_cancelled = exit.status == faio::task_exit::kind::CANCELLED;
+      [&](const faio::task_exit_t& exit) -> faio::Task<void> {
+        work_cancelled = exit.status_ == faio::task_exit_t::Kind::CANCELLED;
         cleanup_started.count_down();
         co_await allow_cleanup.wait();
         buffer_use = {};
@@ -107,7 +107,7 @@ faio::task<void> show_deadline_wins() {
   const bool waiting_for_cleanup = work_cancelled && !operation.done() && !buffer_use.empty();
   allow_cleanup.count_down();
   auto result = co_await operation;
-  if (!waiting_for_cleanup || result.status() != faio::deadline_status::DEADLINE
+  if (!waiting_for_cleanup || result.status() != faio::DeadlineStatus::DEADLINE
       || !buffer_use.empty()) {
     throw std::logic_error("预期截止先触发，清理结束后才交付结果");
   }
@@ -115,7 +115,7 @@ faio::task<void> show_deadline_wins() {
 }
 
 /** @brief 顺序运行外部停止、工作先完成和截止先触发三个场景。 */
-faio::task<void> demonstrate() {
+faio::Task<void> demonstrate() {
   co_await show_external_stop();
   co_await show_work_wins();
   co_await show_deadline_wins();

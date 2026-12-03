@@ -8,8 +8,8 @@
 
 namespace faio::io {
 template <class T>
-concept async_reader = requires(T& reader, io_buffer buffer) {
-  { reader.read(std::move(buffer)) } -> io_awaitable_of<io_transfer>;
+concept async_reader = requires(T& reader, IoBuffer buffer) {
+  { reader.read(std::move(buffer)) } -> io_awaitable_of<io_transfer_t>;
 };
 /**  @brief 零拷贝借用读取；概念本身不保证实例可并发操作。 */
 template <class T>

@@ -11,10 +11,10 @@
 
 namespace faio::runtime::detail {
 /** @brief 运行时与外部执行图的连接适配器。 */
-class runtime_execution_adapter {
+class RuntimeExecutionAdapter {
  public:
   /** @brief 取得关联的外部执行宿主。 */
-  ::faio::detail::external_work_host& external_host(this auto& self) {
+  ::faio::detail::ExternalWorkHost& external_host(this auto& self) {
     if (self.current_)
       return self.current_->external_host();
     if (self.poller_)
@@ -23,8 +23,8 @@ class runtime_execution_adapter {
   }
 
   /** @brief 取得外部根任务的调度器。 */
-  scheduler_ref scheduler_for_external_root(this auto& self,
-                                            const ::faio::detail::external_root_handle& root) {
+  SchedulerRef scheduler_for_external_root(this auto& self,
+                                           const ::faio::detail::ExternalRootHandle& root) {
     if (!self.external_host().owns(root))
       throw std::logic_error("external root does not belong to this runtime");
     return self.current_ ? self.current_->scheduler()
@@ -32,8 +32,8 @@ class runtime_execution_adapter {
   }
 
   /** @brief 取得外部根任务的生命周期服务。 */
-  task_lifetime_ref task_lifetime_for_external_root(
-      this auto& self, const ::faio::detail::external_root_handle& root) {
+  TaskLifetimeRef task_lifetime_for_external_root(this auto& self,
+                                                  const ::faio::detail::ExternalRootHandle& root) {
     if (!self.external_host().owns(root))
       throw std::logic_error("external root does not belong to this runtime");
     return self.task_lifetime();
@@ -45,8 +45,8 @@ class runtime_execution_adapter {
   auto submit_blocking_on_graph(this Self& self, F&& function) {
     auto& host = self.external_host();
     const bool same_host = ::faio::detail::current_external_host() == &host;
-    auto root = same_host ? host.lease(::faio::detail::current_task_context().external_scope)
-                          : ::faio::detail::external_root_handle{};
+    auto root = same_host ? host.lease(::faio::detail::current_task_context().external_scope_)
+                          : ::faio::detail::ExternalRootHandle{};
     if (!root && !self.running())
       throw std::logic_error("runtime_context 已停止");
     const auto target = root ? self.scheduler_for_external_root(root) : self.scheduler();
@@ -56,8 +56,8 @@ class runtime_execution_adapter {
     return submit_blocking_task<S>(
         pool,
         std::forward<F>(function),
-        inherit ? ::faio::detail::current_task_context().scope : nullptr,
-        inherit ? ::faio::detail::current_task_context().stop_token : self.stop_.get_token(),
+        inherit ? ::faio::detail::current_task_context().scope_ : nullptr,
+        inherit ? ::faio::detail::current_task_context().stop_token_ : self.stop_.get_token(),
         lifetime,
         target,
         &host);

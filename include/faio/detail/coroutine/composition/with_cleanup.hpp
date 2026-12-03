@@ -20,10 +20,10 @@
 
 namespace faio {
 /** @brief 任务体退出和清理均产生异常，按发生阶段分别保留原异常。 */
-class cleanup_error : public std::exception {
+class CleanupError : public std::exception {
  public:
   /** @brief 保存任务体与清理的原始异常。 */
-  cleanup_error(std::exception_ptr primary, std::exception_ptr secondary) noexcept
+  CleanupError(std::exception_ptr primary, std::exception_ptr secondary) noexcept
       : primary_(std::move(primary)), secondary_(std::move(secondary)) {}
 
   /** @brief 任务体的失败或协作取消异常。 */
@@ -43,35 +43,36 @@ class cleanup_error : public std::exception {
 namespace detail {
 /** @brief 等待清理任务，在交接续体前安装独立的停止状态。 */
 template <class S>
-struct cleanup_awaiter {
-  using scheduler_type = S;
+class CleanupAwaiter {
+ public:
+  using SchedulerType = S;
 
-  typename task<void, S>::awaiter child;          ///< 清理帧的唯一所有者。
-  std::shared_ptr<linked_stop_state> stop_owner;  ///< 清理任务及其后代使用的停止源。
+  typename Task<void, S>::Awaiter child_;        ///< 清理帧的唯一所有者。
+  std::shared_ptr<LinkedStopState> stop_owner_;  ///< 清理任务及其后代使用的停止源。
 
   /** @brief 沿用原生任务的就绪判定。 */
-  bool await_ready() const noexcept { return child.await_ready(); }
+  bool await_ready() const noexcept { return child_.await_ready(); }
 
   /** @brief 保留父续体、原有调度策略和上下文，只替换清理子任务的停止状态。 */
   template <class Parent>
   std::coroutine_handle<> await_suspend(std::coroutine_handle<Parent> parent) {
-    return child.await_suspend_impl(parent, stop_owner);
+    return child_.await_suspend_impl(parent, stop_owner_);
   }
 
   /** @brief 采用原生结果消费与清理帧回收协议，传播清理异常。 */
-  void await_resume() { child.await_resume(); }
+  void await_resume() { child_.await_resume(); }
 };
 
 /** @brief 将结果状态转换为退出记录，供清理回调在整个等待期间借用。 */
 template <class T>
-task_exit cleanup_body_exit(const task_outcome<T>& outcome) noexcept {
+task_exit_t cleanup_body_exit(const TaskOutcome<T>& outcome) noexcept {
   switch (outcome.status()) {
-    case task_outcome_status::VALUE:
+    case TaskOutcomeStatus::VALUE:
       return {};
-    case task_outcome_status::ERROR_VALUE:
-      return {task_exit::kind::FAILED, outcome.exception()};
-    case task_outcome_status::STOPPED:
-      return {task_exit::kind::CANCELLED, outcome.exception()};
+    case TaskOutcomeStatus::ERROR_VALUE:
+      return {task_exit_t::Kind::FAILED, outcome.exception()};
+    case TaskOutcomeStatus::STOPPED:
+      return {task_exit_t::Kind::CANCELLED, outcome.exception()};
   }
   std::terminate();
 }
@@ -79,12 +80,12 @@ task_exit cleanup_body_exit(const task_outcome<T>& outcome) noexcept {
 /** @brief 同步调用清理工厂，在返回清理任务前销毁线程上下文守卫。 */
 template <class Cleanup>
 auto invoke_cleanup_factory(Cleanup& cleanup,
-                            const task_exit& exit,
-                            const std::shared_ptr<linked_stop_state>& stop_owner) {
+                            const task_exit_t& exit,
+                            const std::shared_ptr<LinkedStopState>& stop_owner) {
   auto context = capture_task_context();
-  context.stop_token = stop_owner->source.get_token();
-  context.cancellation_owner = stop_owner;
-  scoped_task_context active{context};
+  context.stop_token_ = stop_owner->source_.get_token();
+  context.cancellation_owner_ = stop_owner;
+  ScopedTaskContext active{context};
   return std::invoke(cleanup, exit);
 }
 }  // namespace detail
@@ -99,42 +100,42 @@ auto invoke_cleanup_factory(Cleanup& cleanup,
  * @param body 启动时调用的任务体工厂。
  * @param cleanup 接收任务体退出记录并返回同静态调度器 task<void, S> 的清理工厂。
  */
-template <class body_type, class Cleanup, class work_type = std::invoke_result_t<body_type&>>
-  requires std::same_as<work_type,
-                        task<typename work_type::value_type, typename work_type::scheduler_type>>
-           && std::same_as<std::invoke_result_t<Cleanup&, const task_exit&>,
-                           task<void, typename work_type::scheduler_type>>
-work_type with_cleanup(body_type body, Cleanup cleanup) {
-  using T = typename work_type::value_type;
-  using S = typename work_type::scheduler_type;
-  const auto cleanup_stop = std::make_shared<detail::linked_stop_state>(std::stop_token{}, nullptr);
+template <class BodyType, class Cleanup, class WorkType = std::invoke_result_t<BodyType&>>
+  requires std::same_as<WorkType,
+                        Task<typename WorkType::value_type, typename WorkType::SchedulerType>>
+           && std::same_as<std::invoke_result_t<Cleanup&, const task_exit_t&>,
+                           Task<void, typename WorkType::SchedulerType>>
+WorkType with_cleanup(BodyType body, Cleanup cleanup) {
+  using T = typename WorkType::value_type;
+  using S = typename WorkType::SchedulerType;
+  const auto cleanup_stop = std::make_shared<detail::LinkedStopState>(std::stop_token{}, nullptr);
 
   const auto body_stop = co_await this_coro::stop_token();
-  std::optional<task_outcome<T>> result;
-  task_exit exit;
+  std::optional<TaskOutcome<T>> result;
+  task_exit_t exit;
   try {
     auto work = std::invoke(body);
-    result.emplace(co_await detail::settling_awaiter<T, S>{std::move(work).operator co_await()});
+    result.emplace(co_await detail::SettlingAwaiter<T, S>{std::move(work).operator co_await()});
     exit = detail::cleanup_body_exit(*result);
-  } catch (const operation_cancelled&) {
+  } catch (const OperationCancelled&) {
     const auto status =
-        body_stop.stop_requested() ? task_exit::kind::CANCELLED : task_exit::kind::FAILED;
+        body_stop.stop_requested() ? task_exit_t::Kind::CANCELLED : task_exit_t::Kind::FAILED;
     exit = {status, std::current_exception()};
   } catch (...) {
-    exit = {task_exit::kind::FAILED, std::current_exception()};
+    exit = {task_exit_t::Kind::FAILED, std::current_exception()};
   }
 
   try {
     auto work = detail::invoke_cleanup_factory(cleanup, std::as_const(exit), cleanup_stop);
-    co_await detail::cleanup_awaiter<S>{std::move(work).operator co_await(), cleanup_stop};
+    co_await detail::CleanupAwaiter<S>{std::move(work).operator co_await(), cleanup_stop};
   } catch (...) {
-    if (exit.exception)
-      throw cleanup_error(exit.exception, std::current_exception());
+    if (exit.exception_)
+      throw CleanupError(exit.exception_, std::current_exception());
     throw;
   }
 
-  if (exit.exception)
-    std::rethrow_exception(exit.exception);
+  if (exit.exception_)
+    std::rethrow_exception(exit.exception_);
   if constexpr (std::is_void_v<T>)
     co_return;
   else

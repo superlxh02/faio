@@ -1,0 +1,63 @@
+---
+# faio 命名规范（由 clang-tidy 的 readability-identifier-naming 固化）
+#
+#   * 类            -> 大驼峰（UpperCamelCase）
+#   * 纯数据记录    -> C 风格结构体，snake_case + `_t` 后缀（只含数据；
+#                      只要出现成员函数就视为类，必须写成 class）
+#   * 函数/方法     -> snake_case（含仿函数 operator() 之外的可调用对象类名，
+#                      纯仿函数保留 snake_case，见 ClassIgnoredRegexp）
+#   * 变量/参数     -> snake_case
+#   * 成员变量      -> snake_case + 后置 `_`
+#   * 枚举类型      -> 大驼峰；枚举成员 -> UPPER_CASE（可带下划线组合）
+#   * 概念          -> snake_case
+#   * 模板参数      -> 大驼峰（命名空间不在规范内，原样保留）
+#
+# 用法：clang-tidy -p <compile-db> <文件>；详细说明见 docs/conventions.md。
+
+Checks: '-*,readability-identifier-naming'
+HeaderFilterRegex: '(include|tests|examples|benchmark|cxx-module|tools)/.*\.(h|hpp|hh|cpp|cc|cxx|cppm)$'
+
+CheckOptions:
+  # ---- 类：大驼峰 -------------------------------------------------------
+  - {key: readability-identifier-naming.ClassCase, value: CamelCase}
+  # 纯仿函数与标准协议名豁免：它们是可调用对象/语言协议钩子，不是普通类。
+  - {key: readability-identifier-naming.ClassIgnoredRegexp, value: '^(promise_type|cancel_callback|file_block_operation|file_syscall|forward|forward_request|forward_select_stop|forward_stop|open_ssl_deleter|operation_deleter|path_operation|vectored_file_operation)$'}
+
+  # ---- 纯数据记录：xxx_t ------------------------------------------------
+  - {key: readability-identifier-naming.StructCase, value: lower_case}
+  - {key: readability-identifier-naming.StructSuffix, value: '_t'}
+  - {key: readability-identifier-naming.StructIgnoredRegexp, value: '^(iovec|msghdr)$'}
+
+  # 类型别名也遵循类型命名；保留语言、标准库和 sender/receiver 协议名。
+  # 纯数据记录的别名沿用相应记录的 `_t` 名称。
+  - {key: readability-identifier-naming.TypeAliasCase, value: CamelCase}
+  - {key: readability-identifier-naming.TypedefCase, value: CamelCase}
+  - {key: readability-identifier-naming.TypeAliasIgnoredRegexp, value: '^(type|value_type|promise_type|difference_type|iterator_category|iterator_concept|pointer|const_pointer|reference|const_reference|size_type|allocator_type|sender_concept|receiver_concept|operation_state_concept|scheduler_concept|completion_signatures|callback_type|cmsghdr|socklen_t|mode_t|selected_request_observation_t|datagram_message_t|owned_datagram_t|datagram_send_t|accept_options_t|backend_event_t|backend_flush_result_t|backend_operation_t|backend_statistics_t|backend_submit_result_t|bio_limits_t|branch_failure_t|cancel_record_t|capture_options_t|claimed_completion_t|config_data_t|connection_info_t|console_options_t|cursor_state_t|drive_budget_t|drive_result_t|endpoint_parts_t|engine_config_t|entry_t|environment_change_t|environment_variable_t|error_context_t|file_options_t|frame_bindings_t|frame_t|group_child_result_t|group_options_t|identity_data_t|immediate_result_t|input_state_t|io_bindings_t|io_capabilities_t|io_transfer_t|large_frame_pool_statistics_t|logger_options_t|native_registration_t|operation_lifetime_t|operation_options_t|operation_token_t|output_state_t|output_t|peer_credentials_t|pending_call_info_t|poll_state_t|race_loser_error_t|reactor_observation_t|readiness_event_t|recursive_remove_options_t|request_base_t|reservation_record_t|reserved_work_t|runtime_anchor_state_t|runtime_config_t|scheduler_t|service_bindings_t|step_result_t|stop_token_t|task_context_t|task_exit_t|task_lifecycle_configuration_t|user_data_t|worker_node_t)$'}
+  - {key: readability-identifier-naming.TypedefIgnoredRegexp, value: '^(socklen_t|mode_t)$'}
+
+  # ---- 枚举 -------------------------------------------------------------
+  - {key: readability-identifier-naming.EnumCase, value: CamelCase}
+  - {key: readability-identifier-naming.EnumConstantCase, value: UPPER_CASE}
+
+  # ---- 概念：snake_case ------------------------------------------------
+  - {key: readability-identifier-naming.ConceptCase, value: lower_case}
+
+  # ---- 函数与方法 -------------------------------------------------------
+  - {key: readability-identifier-naming.FunctionCase, value: lower_case}
+  - {key: readability-identifier-naming.FunctionIgnoredRegexp, value: '^case_$'}
+  - {key: readability-identifier-naming.MethodCase, value: lower_case}
+
+  # ---- 变量 -------------------------------------------------------------
+  # 成员变量后置 `_`；其余（局部/全局/参数/constexpr）纯 snake_case。
+  - {key: readability-identifier-naming.VariableCase, value: lower_case}
+  - {key: readability-identifier-naming.MemberCase, value: lower_case}
+  - {key: readability-identifier-naming.MemberSuffix, value: '_'}
+  - {key: readability-identifier-naming.MemberIgnoredRegexp, value: '^(iov_base|iov_len|msg_name|msg_namelen|msg_iov|msg_iovlen|msg_control|msg_controllen|msg_flags)$'}
+  - {key: readability-identifier-naming.ParameterCase, value: lower_case}
+  - {key: readability-identifier-naming.LocalVariableCase, value: lower_case}
+  - {key: readability-identifier-naming.GlobalVariableCase, value: lower_case}
+  - {key: readability-identifier-naming.ConstexprVariableCase, value: lower_case}
+
+  # ---- 模板参数（沿用既有约定）-----------------------------------------
+  - {key: readability-identifier-naming.TemplateParameterCase, value: CamelCase}
+  # 命名空间不在本规范约束之内，故刻意不配置 NamespaceCase。

@@ -10,6 +10,6 @@
 namespace faio::io::detail {
 #if defined(__APPLE__) || defined(__FreeBSD__)
 /** @brief kqueue 的具体就绪后端类型，不负责平台选择或对象所有权管理。 */
-using kqueue_backend = basic_readiness_adapter<basic_reactor_box<kqueue_reactor>>;
+using KqueueBackend = BasicReadinessAdapter<BasicReactorBox<KqueueReactor>>;
 #endif
 }  // namespace faio::io::detail

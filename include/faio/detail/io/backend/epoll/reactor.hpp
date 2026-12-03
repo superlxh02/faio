@@ -5,9 +5,6 @@
 #pragma once
 #if defined(__linux__)
 #include "faio/detail/io/protocol/reactor.hpp"
-#if defined(FAIO_REACTOR_CONTROL_TESTS) && FAIO_REACTOR_CONTROL_TESTS
-#include "faio/detail/io/testing/reactor_control_policy.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -25,7 +22,7 @@ namespace faio::io::detail {
  * @brief Linux epoll ET 后端；注册在整个资源生命周期内保持稳定。
  * @details 每次操作先执行 syscall，只有 EAGAIN 才等待，因此短读不会丢边沿。
  */
-class epoll_reactor {
+class EpollReactor {
  public:
   static constexpr const char* backend_name = "epoll"; /**< 后端名称常量，用于能力报告与诊断。 */
 
@@ -33,7 +30,7 @@ class epoll_reactor {
    *  @brief 建立自行管理的内核队列与独立控制通道，失败时回收已成功构造的句柄。
    * @throws std::system_error 创建队列、设置继承标志或注册控制事件失败。
    */
-  epoll_reactor() {
+  EpollReactor() {
     poll_fd_ = ::epoll_create1(EPOLL_CLOEXEC);
     if (poll_fd_ < 0)
       throw std::system_error(errno, std::generic_category(), "epoll_create1");
@@ -55,13 +52,13 @@ class epoll_reactor {
   }
 
   /** @brief 禁止复制构造 Linux epoll 就绪反应器。 */
-  epoll_reactor(const epoll_reactor&) = delete;
+  EpollReactor(const EpollReactor&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  epoll_reactor& operator=(const epoll_reactor&) = delete;
+  EpollReactor& operator=(const EpollReactor&) = delete;
 
   /** @brief 销毁 Linux epoll 就绪反应器。 */
-  ~epoll_reactor() {
+  ~EpollReactor() {
     ::close(wake_fd_);
     ::close(poll_fd_);
   }
@@ -90,9 +87,9 @@ class epoll_reactor {
    * @param timeout nullopt 无限等待、零非阻塞，单位毫秒。
    * @return 事件数或负 errno；EINTR 交宿主重新计算绝对截止时间。
    */
-  int poll(std::span<readiness_event> output, std::optional<int> timeout) noexcept {
+  int poll(std::span<readiness_event_t> output, std::optional<int> timeout) noexcept {
     return poll_into(output, timeout, [](std::uint64_t key, std::uint32_t flags) noexcept {
-      return readiness_event{key, flags};
+      return readiness_event_t{key, flags};
     });
   }
 
@@ -103,9 +100,6 @@ class epoll_reactor {
     if (output.empty())
       return 0;
     const bool noticed = wake_pending_.exchange(false, std::memory_order_seq_cst);
-#if defined(FAIO_REACTOR_CONTROL_TESTS) && FAIO_REACTOR_CONTROL_TESTS
-    control_test_step(reactor_control_test_point::POLL_AFTER_CONSUME);
-#endif
     if (noticed)
       timeout = 0;
     std::array<epoll_event, 256> events;
@@ -146,9 +140,6 @@ class epoll_reactor {
   void wake() noexcept {
     if (wake_pending_.exchange(true, std::memory_order_seq_cst))
       return;
-#if defined(FAIO_REACTOR_CONTROL_TESTS) && FAIO_REACTOR_CONTROL_TESTS
-    control_test_step(reactor_control_test_point::WAKE_BEFORE_SYSCALL);
-#endif
     const std::uint64_t value = 1;
     ssize_t result;
     do {
@@ -157,17 +148,6 @@ class epoll_reactor {
   }
 
  private:
-#if defined(FAIO_REACTOR_CONTROL_TESTS) && FAIO_REACTOR_CONTROL_TESTS
-  friend struct reactor_control_test_access;
-
-  /** @brief 在测试构建启用的确定性竞态位置调用测试钩子。 */
-  void control_test_step(reactor_control_test_point point) const noexcept {
-    control_test_.step(point);
-  }
-
-  basic_control_policy_ref<reactor_control_policy> control_test_;
-
-#endif
   std::atomic<bool> wake_pending_{false}; /**< 仅由下次非空 poll 消费，独立于内核事件排空。 */
   int poll_fd_{-1};                       /**< 拥有 epoll 实例。 */
   int wake_fd_{-1};                       /**< 独立控制通道，不占用普通操作容量。 */

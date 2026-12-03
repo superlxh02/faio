@@ -24,62 +24,65 @@
 
 namespace faio::log {
 /** @brief 日志严重程度，off 禁用输出。 */
-enum class level { trace, debug, info, warn, error, critical, off };
+enum class Level { TRACE, DEBUG, INFO, WARN, ERR, CRITICAL, OFF };
 
 /** @brief 终端输出流。 */
-enum class console_stream { standard_output, standard_error };
+enum class ConsoleStream { STANDARD_OUTPUT, STANDARD_ERROR };
 
 /** @brief 终端颜色策略。 */
-enum class color_mode { automatic, always, never };
+enum class ColorMode { AUTOMATIC, ALWAYS, NEVER };
 
 /** @brief 终端输出配置，默认启用 stderr 并自动检测颜色。 */
-struct console_options {
-  bool enabled = true;
-  console_stream stream = console_stream::standard_error;
-  color_mode color = color_mode::automatic;
-  level min_level = level::trace;
+struct console_options_t {
+ public:
+  bool enabled_ = true;
+  ConsoleStream stream_ = ConsoleStream::STANDARD_ERROR;
+  ColorMode color_ = ColorMode::AUTOMATIC;
+  Level min_level_ = Level::TRACE;
 };
 
 /** @brief 文件输出配置，max_size 为零时不轮转，否则按字节数轮转。 */
-struct file_options {
-  std::filesystem::path path;
-  bool truncate = false;  ///< 普通文件是否清空；轮转文件不支持此选项。
-  std::size_t max_size = 0;
-  std::size_t max_files = 3;  ///< 轮转时保留的历史文件数量。
-  level min_level = level::trace;
+struct file_options_t {
+ public:
+  std::filesystem::path path_;
+  bool truncate_ = false;  ///< 普通文件是否清空；轮转文件不支持此选项。
+  std::size_t max_size_ = 0;
+  std::size_t max_files_ = 3;  ///< 轮转时保留的历史文件数量。
+  Level min_level_ = Level::TRACE;
 };
 
 /** @brief 日志器配置，终端和多个文件可以同时启用。 */
-struct logger_options {
-  std::string name = "faio";
-  level min_level = level::info;
-  std::string pattern = "[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%n] [thread %t] %v";
-  level flush_level = level::warn;
-  console_options console;
-  std::vector<file_options> files;
+struct logger_options_t {
+ public:
+  std::string name_ = "faio";
+  Level min_level_ = Level::INFO;
+  std::string pattern_ = "[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%n] [thread %t] %v";
+  Level flush_level_ = Level::WARN;
+  console_options_t console_;
+  std::vector<file_options_t> files_;
 };
 
 /** @brief 日志配置或输出失败。格式化异常使用标准库异常类型。 */
-class logging_error : public std::runtime_error {
+class LoggingError : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;
 };
 
 /** @brief 独立的同步日志器，配置修改、记录与刷新可以并发调用。 */
-class logger_type {
+class LoggerType {
  public:
-  logger_type() : logger_type(logger_options{}) {}
+  LoggerType() : LoggerType(logger_options_t{}) {}
 
-  explicit logger_type(const logger_options& options) : backend_(make_backend(options)) {}
+  explicit LoggerType(const logger_options_t& options) : backend_(make_backend(options)) {}
 
-  logger_type(const logger_type&) = delete;
-  logger_type& operator=(const logger_type&) = delete;
-  logger_type(logger_type&&) = delete;
-  logger_type& operator=(logger_type&&) = delete;
-  ~logger_type() = default;
+  LoggerType(const LoggerType&) = delete;
+  LoggerType& operator=(const LoggerType&) = delete;
+  LoggerType(LoggerType&&) = delete;
+  LoggerType& operator=(LoggerType&&) = delete;
+  ~LoggerType() = default;
 
   /** @brief 完整替换配置；创建输出失败时保留原日志器。 */
-  void configure(const logger_options& options) {
+  void configure(const logger_options_t& options) {
     const auto lock = std::lock_guard{mutex_};
     // Drain the old file handles before opening or rotating the same paths.
     flush_backend();
@@ -87,22 +90,22 @@ class logger_type {
     backend_.swap(replacement);
   }
 
-  void set_level(log::level value) {
+  void set_level(log::Level value) {
     const auto native = to_native(value);
     const auto lock = std::lock_guard{mutex_};
     backend_->set_level(native);
   }
 
-  [[nodiscard]] auto get_level() const -> log::level {
+  [[nodiscard]] auto get_level() const -> log::Level {
     const auto lock = std::lock_guard{mutex_};
     return from_native(backend_->level());
   }
 
   /** @brief 查询日志器级别过滤；各输出还会应用自己的 min_level。 */
-  [[nodiscard]] auto should_log(log::level value) const -> bool {
+  [[nodiscard]] auto should_log(log::Level value) const -> bool {
     const auto native = to_native(value);
     const auto lock = std::lock_guard{mutex_};
-    return value != level::off && backend_->should_log(native);
+    return value != Level::OFF && backend_->should_log(native);
   }
 
   /** @brief 设置所有输出的行格式，例如 [%l] %v。 */
@@ -111,18 +114,18 @@ class logger_type {
     try {
       backend_->set_pattern(std::string{pattern});
     } catch (const spdlog::spdlog_ex& error) {
-      throw logging_error{error.what()};
+      throw LoggingError{error.what()};
     }
   }
 
   /** @brief 达到此级别时刷新所有输出；off 关闭自动刷新。 */
-  void flush_on(log::level value) {
+  void flush_on(log::Level value) {
     const auto native = to_native(value);
     const auto lock = std::lock_guard{mutex_};
     backend_->flush_on(native);
   }
 
-  [[nodiscard]] auto get_flush_level() const -> log::level {
+  [[nodiscard]] auto get_flush_level() const -> log::Level {
     const auto lock = std::lock_guard{mutex_};
     return from_native(backend_->flush_level());
   }
@@ -138,72 +141,72 @@ class logger_type {
   }
 
   /** @brief 原样记录文本，不解析文本中的花括号。 */
-  void log(log::level severity, std::string_view message) {
+  void log(log::Level severity, std::string_view message) {
     const auto native = to_native(severity);
     const auto lock = std::lock_guard{mutex_};
-    if (severity == level::off || !backend_->should_log(native))
+    if (severity == Level::OFF || !backend_->should_log(native))
       return;
     try {
       backend_->log(native, spdlog::string_view_t{message.data(), message.size()});
     } catch (const spdlog::spdlog_ex& error) {
-      throw logging_error{error.what()};
+      throw LoggingError{error.what()};
     }
   }
 
   /** @brief 使用标准格式语法；被级别过滤的消息不执行格式化。 */
   template <class... Args>
     requires(sizeof...(Args) > 0)
-  void log(log::level severity, std::format_string<Args...> format, Args&&... args) {
+  void log(log::Level severity, std::format_string<Args...> format, Args&&... args) {
     if (should_log(severity))
       log(severity, std::format(format, std::forward<Args>(args)...));
   }
 
-  void trace(std::string_view message) { log(level::trace, message); }
+  void trace(std::string_view message) { log(Level::TRACE, message); }
 
-  void debug(std::string_view message) { log(level::debug, message); }
+  void debug(std::string_view message) { log(Level::DEBUG, message); }
 
-  void info(std::string_view message) { log(level::info, message); }
+  void info(std::string_view message) { log(Level::INFO, message); }
 
-  void warn(std::string_view message) { log(level::warn, message); }
+  void warn(std::string_view message) { log(Level::WARN, message); }
 
-  void error(std::string_view message) { log(level::error, message); }
+  void error(std::string_view message) { log(Level::ERR, message); }
 
-  void critical(std::string_view message) { log(level::critical, message); }
+  void critical(std::string_view message) { log(Level::CRITICAL, message); }
 
   template <class... Args>
     requires(sizeof...(Args) > 0)
   void trace(std::format_string<Args...> format, Args&&... args) {
-    log(level::trace, format, std::forward<Args>(args)...);
+    log(Level::TRACE, format, std::forward<Args>(args)...);
   }
 
   template <class... Args>
     requires(sizeof...(Args) > 0)
   void debug(std::format_string<Args...> format, Args&&... args) {
-    log(level::debug, format, std::forward<Args>(args)...);
+    log(Level::DEBUG, format, std::forward<Args>(args)...);
   }
 
   template <class... Args>
     requires(sizeof...(Args) > 0)
   void info(std::format_string<Args...> format, Args&&... args) {
-    log(level::info, format, std::forward<Args>(args)...);
+    log(Level::INFO, format, std::forward<Args>(args)...);
   }
 
   template <class... Args>
     requires(sizeof...(Args) > 0)
   void warn(std::format_string<Args...> format, Args&&... args) {
-    log(level::warn, format, std::forward<Args>(args)...);
+    log(Level::WARN, format, std::forward<Args>(args)...);
   }
 
   template <class... Args>
     requires(sizeof...(Args) > 0)
   void error(std::format_string<Args...> format, Args&&... args) {
-    log(level::error, format, std::forward<Args>(args)...);
+    log(Level::ERR, format, std::forward<Args>(args)...);
   }
 
   template <class... Args>
     requires(sizeof...(Args) > 0)
   void critical(std::format_string<Args...> format, Args&&... args) {
-    log(level::critical, format, std::forward<Args>(args)...);
+    log(Level::CRITICAL, format, std::forward<Args>(args)...);
   }
 
  private:
@@ -211,117 +214,117 @@ class logger_type {
     try {
       backend_->flush();
     } catch (const spdlog::spdlog_ex& error) {
-      throw logging_error{error.what()};
+      throw LoggingError{error.what()};
     }
   }
 
-  static auto to_native(log::level value) -> spdlog::level::level_enum {
+  static auto to_native(log::Level value) -> spdlog::level::level_enum {
     switch (value) {
-      case level::trace:
+      case Level::TRACE:
         return spdlog::level::trace;
-      case level::debug:
+      case Level::DEBUG:
         return spdlog::level::debug;
-      case level::info:
+      case Level::INFO:
         return spdlog::level::info;
-      case level::warn:
+      case Level::WARN:
         return spdlog::level::warn;
-      case level::error:
+      case Level::ERR:
         return spdlog::level::err;
-      case level::critical:
+      case Level::CRITICAL:
         return spdlog::level::critical;
-      case level::off:
+      case Level::OFF:
         return spdlog::level::off;
     }
-    throw logging_error{"invalid log level"};
+    throw LoggingError{"invalid log level"};
   }
 
-  static auto from_native(spdlog::level::level_enum value) -> log::level {
+  static auto from_native(spdlog::level::level_enum value) -> log::Level {
     switch (value) {
       case spdlog::level::trace:
-        return level::trace;
+        return Level::TRACE;
       case spdlog::level::debug:
-        return level::debug;
+        return Level::DEBUG;
       case spdlog::level::info:
-        return level::info;
+        return Level::INFO;
       case spdlog::level::warn:
-        return level::warn;
+        return Level::WARN;
       case spdlog::level::err:
-        return level::error;
+        return Level::ERR;
       case spdlog::level::critical:
-        return level::critical;
+        return Level::CRITICAL;
       case spdlog::level::off:
-        return level::off;
+        return Level::OFF;
       default:
-        throw logging_error{"invalid log level"};
+        throw LoggingError{"invalid log level"};
     }
   }
 
-  static auto to_native(color_mode value) -> spdlog::color_mode {
+  static auto to_native(ColorMode value) -> spdlog::color_mode {
     switch (value) {
-      case color_mode::automatic:
+      case ColorMode::AUTOMATIC:
         return spdlog::color_mode::automatic;
-      case color_mode::always:
+      case ColorMode::ALWAYS:
         return spdlog::color_mode::always;
-      case color_mode::never:
+      case ColorMode::NEVER:
         return spdlog::color_mode::never;
     }
-    throw logging_error{"invalid console color mode"};
+    throw LoggingError{"invalid console color mode"};
   }
 
-  static auto make_backend(const logger_options& options) -> std::unique_ptr<spdlog::logger> {
+  static auto make_backend(const logger_options_t& options) -> std::unique_ptr<spdlog::logger> {
     // Validate common settings before opening any files.
-    const auto min_level = to_native(options.min_level);
-    const auto flush_level = to_native(options.flush_level);
-    const auto console_level = to_native(options.console.min_level);
-    const auto color = to_native(options.console.color);
-    if (options.console.stream != console_stream::standard_output
-        && options.console.stream != console_stream::standard_error)
-      throw logging_error{"invalid console stream"};
-    for (const auto& file : options.files) {
-      (void)to_native(file.min_level);
-      if (file.path.empty())
-        throw logging_error{"log file path must not be empty"};
-      if (file.path.native().find(std::filesystem::path::value_type{})
+    const auto min_level = to_native(options.min_level_);
+    const auto flush_level = to_native(options.flush_level_);
+    const auto console_level = to_native(options.console_.min_level_);
+    const auto color = to_native(options.console_.color_);
+    if (options.console_.stream_ != ConsoleStream::STANDARD_OUTPUT
+        && options.console_.stream_ != ConsoleStream::STANDARD_ERROR)
+      throw LoggingError{"invalid console stream"};
+    for (const auto& file : options.files_) {
+      (void)to_native(file.min_level_);
+      if (file.path_.empty())
+        throw LoggingError{"log file path must not be empty"};
+      if (file.path_.native().find(std::filesystem::path::value_type{})
           != std::filesystem::path::string_type::npos)
-        throw logging_error{"log file path must not contain a null character"};
-      if (file.max_size != 0 && file.truncate)
-        throw logging_error{"truncate is not supported for rotating log files"};
+        throw LoggingError{"log file path must not contain a null character"};
+      if (file.max_size_ != 0 && file.truncate_)
+        throw LoggingError{"truncate is not supported for rotating log files"};
     }
 
     try {
       std::vector<spdlog::sink_ptr> sinks;
-      if (options.console.enabled) {
+      if (options.console_.enabled_) {
         spdlog::sink_ptr sink;
-        if (options.console.stream == console_stream::standard_output)
+        if (options.console_.stream_ == ConsoleStream::STANDARD_OUTPUT)
           sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>(color);
         else
           sink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>(color);
         sink->set_level(console_level);
         sinks.push_back(std::move(sink));
       }
-      for (const auto& file : options.files) {
+      for (const auto& file : options.files_) {
 #if defined(SPDLOG_WCHAR_FILENAMES)
         const auto path = file.path.wstring();
 #else
-        const auto path = file.path.string();
+        const auto path = file.path_.string();
 #endif
         spdlog::sink_ptr sink;
-        if (file.max_size == 0)
-          sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path, file.truncate);
+        if (file.max_size_ == 0)
+          sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path, file.truncate_);
         else
           sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
-              path, file.max_size, file.max_files);
-        sink->set_level(to_native(file.min_level));
+              path, file.max_size_, file.max_files_);
+        sink->set_level(to_native(file.min_level_));
         sinks.push_back(std::move(sink));
       }
-      auto result = std::make_unique<spdlog::logger>(options.name, sinks.begin(), sinks.end());
-      result->set_pattern(options.pattern);
+      auto result = std::make_unique<spdlog::logger>(options.name_, sinks.begin(), sinks.end());
+      result->set_pattern(options.pattern_);
       result->set_level(min_level);
       result->flush_on(flush_level);
-      result->set_error_handler([](const std::string& message) { throw logging_error{message}; });
+      result->set_error_handler([](const std::string& message) { throw LoggingError{message}; });
       return result;
     } catch (const spdlog::spdlog_ex& error) {
-      throw logging_error{error.what()};
+      throw LoggingError{error.what()};
     }
   }
 
@@ -330,23 +333,23 @@ class logger_type {
 };
 
 /** @brief 返回 common 单例工具持有的局部静态日志器。 */
-[[nodiscard]] inline auto logger() -> logger_type& {
-  return faio::util::singleton<logger_type>::instance();
+[[nodiscard]] inline auto logger() -> LoggerType& {
+  return faio::util::Singleton<LoggerType>::instance();
 }
 
-inline void configure(const logger_options& options) {
+inline void configure(const logger_options_t& options) {
   logger().configure(options);
 }
 
-inline void set_level(level value) {
+inline void set_level(Level value) {
   logger().set_level(value);
 }
 
-[[nodiscard]] inline auto get_level() -> level {
+[[nodiscard]] inline auto get_level() -> Level {
   return logger().get_level();
 }
 
-[[nodiscard]] inline auto should_log(level value) -> bool {
+[[nodiscard]] inline auto should_log(Level value) -> bool {
   return logger().should_log(value);
 }
 
@@ -354,11 +357,11 @@ inline void set_pattern(std::string_view pattern) {
   logger().set_pattern(pattern);
 }
 
-inline void flush_on(level value) {
+inline void flush_on(Level value) {
   logger().flush_on(value);
 }
 
-[[nodiscard]] inline auto get_flush_level() -> level {
+[[nodiscard]] inline auto get_flush_level() -> Level {
   return logger().get_flush_level();
 }
 
@@ -366,7 +369,7 @@ inline void flush() {
   logger().flush();
 }
 
-inline void log(level severity, std::string_view message) {
+inline void log(Level severity, std::string_view message) {
   logger().log(severity, message);
 }
 
@@ -396,7 +399,7 @@ inline void critical(std::string_view message) {
 
 template <class... Args>
   requires(sizeof...(Args) > 0)
-void log(level severity, std::format_string<Args...> format, Args&&... args) {
+void log(Level severity, std::format_string<Args...> format, Args&&... args) {
   logger().log(severity, format, std::forward<Args>(args)...);
 }
 

@@ -9,26 +9,26 @@
 
 namespace faio::io::detail {
 /** @brief I/O 资源与操作的归属域。 */
-class io_domain;
+class IoDomain;
 }  // namespace faio::io::detail
 
 namespace faio::runtime::detail {
 /** @brief 独立于 timer/runtime 组合层的 IO 唤醒端，复用所属域的通知合并协议。 */
-class io_worker_waker {
+class IoWorkerWaker {
  public:
   /** @brief 构造 I/O 工作线程唤醒接口。 */
-  explicit io_worker_waker(io::detail::io_domain& domain) noexcept : domain_(&domain) {}
+  explicit IoWorkerWaker(io::detail::IoDomain& domain) noexcept : domain_(&domain) {}
 
   /** @brief 唤醒工作线程处理已发布工作。 */
   void wake_up() const noexcept;
 
  private:
-  io::detail::io_domain* domain_;
+  io::detail::IoDomain* domain_;
 };
 
 /** @brief 运行时工作线程唤醒接口。 */
 template <class Derived>
-class worker_waker_api {
+class WorkerWakerApi {
  public:
   /** @brief 唤醒工作线程处理已发布工作。 */
   void wake_up(this const Derived& self) noexcept {
@@ -39,13 +39,13 @@ class worker_waker_api {
 
 /** @brief 所有注册槽位保留同一具体 W 类型；不拥有唤醒对象、不保存操作回调。 */
 template <class W>
-class basic_worker_waker_ref : public worker_waker_api<basic_worker_waker_ref<W>> {
+class BasicWorkerWakerRef : public WorkerWakerApi<BasicWorkerWakerRef<W>> {
  public:
   /** @brief 构造静态工作线程唤醒引用。 */
-  basic_worker_waker_ref() noexcept = default;
+  BasicWorkerWakerRef() noexcept = default;
 
   /** @brief 构造静态工作线程唤醒引用。 */
-  explicit basic_worker_waker_ref(W& object) noexcept
+  explicit BasicWorkerWakerRef(W& object) noexcept
     requires requires(W& candidate) {
       { candidate.wake_up() } noexcept -> std::same_as<void>;
     }
@@ -63,11 +63,11 @@ class basic_worker_waker_ref : public worker_waker_api<basic_worker_waker_ref<W>
 
 /** @brief 构造工作线程唤醒引用。 */
 template <class W>
-basic_worker_waker_ref(W&) -> basic_worker_waker_ref<W>;
+BasicWorkerWakerRef(W&) -> BasicWorkerWakerRef<W>;
 
 /** @brief 指定工作线程的唤醒接口。 */
 template <class Derived>
-class target_waker_api {
+class TargetWakerApi {
  public:
   /** @brief 唤醒指定工作线程。 */
   void wake_worker(this const Derived& self, std::size_t worker) noexcept {
@@ -78,13 +78,13 @@ class target_waker_api {
 
 /** @brief 宿主借用具体调度域，目标线程编号仍由宿主发布协议决定。 */
 template <class W>
-class basic_target_waker_ref : public target_waker_api<basic_target_waker_ref<W>> {
+class BasicTargetWakerRef : public TargetWakerApi<BasicTargetWakerRef<W>> {
  public:
   /** @brief 构造指定工作线程的静态唤醒引用。 */
-  basic_target_waker_ref() noexcept = default;
+  BasicTargetWakerRef() noexcept = default;
 
   /** @brief 构造指定工作线程的静态唤醒引用。 */
-  explicit basic_target_waker_ref(W& object) noexcept
+  explicit BasicTargetWakerRef(W& object) noexcept
     requires requires(W& candidate) {
       { candidate.wake_worker(std::size_t{}) } noexcept -> std::same_as<void>;
     }
@@ -101,5 +101,5 @@ class basic_target_waker_ref : public target_waker_api<basic_target_waker_ref<W>
 };
 /** @brief 构造指定工作线程的唤醒引用。 */
 template <class W>
-basic_target_waker_ref(W&) -> basic_target_waker_ref<W>;
+BasicTargetWakerRef(W&) -> BasicTargetWakerRef<W>;
 }  // namespace faio::runtime::detail

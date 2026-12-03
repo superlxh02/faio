@@ -14,13 +14,13 @@
 
 namespace {
 /** @brief 把输入加倍，并在等待恢复后按值交付结果。 */
-class doubling_operation : public faio::awaiter_facade<doubling_operation> {
+class DoublingOperation : public faio::AwaiterFacade<DoublingOperation> {
  public:
   /**
    * @brief 保存输入，等待时才执行操作。
    * @param input 一个加倍后仍可用 int 表示的整数。
    */
-  explicit doubling_operation(int input) noexcept : input_(input) {}
+  explicit DoublingOperation(int input) noexcept : input_(input) {}
 
   /**
    * @brief 登记操作并完成一次同步计算。
@@ -42,8 +42,8 @@ class doubling_operation : public faio::awaiter_facade<doubling_operation> {
 };
 
 /** @brief 直接等待右值操作。完成令牌仅发送通知，结果经 on_resume 返回。 */
-faio::task<void> show_custom_awaiter() {
-  const int answer = co_await doubling_operation{21};
+faio::Task<void> show_custom_awaiter() {
+  const int answer = co_await DoublingOperation{21};
   if (answer != 42) {
     throw std::logic_error("自定义操作应返回 42");
   }
@@ -55,21 +55,22 @@ faio::task<void> show_custom_awaiter() {
  * @tparam Completion faio 向适配操作交付的令牌类型。
  */
 template <class Completion>
-struct pending_callback {
-  explicit pending_callback(Completion&& token) noexcept : done(std::move(token)) {}
+class PendingCallback {
+ public:
+  explicit PendingCallback(Completion&& token) noexcept : done_(std::move(token)) {}
 
-  Completion done;                /**< 由外部线程消耗一次；启动失败时由失败处理代码消耗。 */
-  std::binary_semaphore armed{0}; /**< 线程被调用方接管后才允许运行回调。 */
+  Completion done_;                /**< 由外部线程消耗一次；启动失败时由失败处理代码消耗。 */
+  std::binary_semaphore armed_{0}; /**< 线程被调用方接管后才允许运行回调。 */
 };
 
 /** @brief 用线程模拟外部 SDK 的异步回调，借用调用方的输入和线程句柄。 */
-class callback_operation {
+class CallbackOperation {
  public:
   /**
    * @param worker 调用方持有的空线程句柄，在回调结束前保持有效。
    * @param input 回调读取的整数。取回结果后可以释放此输入。
    */
-  callback_operation(std::jthread& worker, const int& input) noexcept
+  CallbackOperation(std::jthread& worker, const int& input) noexcept
       : worker_(worker), input_(input) {}
 
   /**
@@ -81,25 +82,25 @@ class callback_operation {
   template <class Completion>
   void on_suspend(Completion done) noexcept {
     registration_thread_ = std::this_thread::get_id();
-    std::shared_ptr<pending_callback<Completion>> pending;
+    std::shared_ptr<PendingCallback<Completion>> pending;
     try {
-      pending = std::make_shared<pending_callback<Completion>>(std::move(done));
+      pending = std::make_shared<PendingCallback<Completion>>(std::move(done));
       worker_ = std::jthread{[this, pending]() noexcept {
-        pending->armed.acquire();
+        pending->armed_.acquire();
         callback_thread_ = std::this_thread::get_id();
         result_ = input_ * 2;
         /** @brief complete 之后等待者可能立即继续，回调此后不再访问操作或输入。 */
-        std::move(pending->done).complete();
+        std::move(pending->done_).complete();
       }};
     } catch (...) {
       failure_ = std::current_exception();
       if (pending)
-        std::move(pending->done).complete();
+        std::move(pending->done_).complete();
       else
         std::move(done).complete();
       return;
     }
-    pending->armed.release();
+    pending->armed_.release();
   }
 
   /** @brief 检查完成确实来自外部线程，然后按值交付结果。 */
@@ -121,8 +122,8 @@ class callback_operation {
 };
 
 /** @brief 用工厂适配普通操作对象，等待外部回调写入结果。 */
-faio::task<int> await_callback(std::jthread& worker, const int& input) {
-  co_return co_await faio::make_awaiter(callback_operation{worker, input});
+faio::Task<int> await_callback(std::jthread& worker, const int& input) {
+  co_return co_await faio::make_awaiter(CallbackOperation{worker, input});
 }
 }  // namespace
 

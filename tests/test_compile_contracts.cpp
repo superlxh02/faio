@@ -21,24 +21,24 @@
 
 void check_compile_contract() {
 #if FAIO_COMPILE_CASE == 0
-  (void)faio::net::endpoint::from_string("127.0.0.1:8080");
-  (void)faio::net::endpoint::from_string("0.0.0.0:0");
-  (void)faio::net::endpoint::from_string("255.255.255.255:65535");
-  (void)faio::net::endpoint::from_string("[::]:0");
-  (void)faio::net::endpoint::from_string("[::1]:8080");
-  (void)faio::net::endpoint::from_string("[1:2:3:4:5:6:7:8]:65535");
-  (void)faio::net::endpoint::from_string("[2001:db8::]:80");
-  (void)faio::net::endpoint::from_string("[::ffff:192.0.2.1]:80");
-  (void)faio::net::endpoint::from_string("[1:2:3:4:5:6:192.0.2.1]:80");
-  (void)faio::net::endpoint::from_string("[fe80::1%3]:80");
+  (void)faio::net::Endpoint::from_string("127.0.0.1:8080");
+  (void)faio::net::Endpoint::from_string("0.0.0.0:0");
+  (void)faio::net::Endpoint::from_string("255.255.255.255:65535");
+  (void)faio::net::Endpoint::from_string("[::]:0");
+  (void)faio::net::Endpoint::from_string("[::1]:8080");
+  (void)faio::net::Endpoint::from_string("[1:2:3:4:5:6:7:8]:65535");
+  (void)faio::net::Endpoint::from_string("[2001:db8::]:80");
+  (void)faio::net::Endpoint::from_string("[::ffff:192.0.2.1]:80");
+  (void)faio::net::Endpoint::from_string("[1:2:3:4:5:6:192.0.2.1]:80");
+  (void)faio::net::Endpoint::from_string("[fe80::1%3]:80");
 #elif FAIO_COMPILE_CASE == 1
-  (void)faio::net::endpoint::from_string("256.0.0.1:80");
+  (void)faio::net::Endpoint::from_string("256.0.0.1:80");
 #elif FAIO_COMPILE_CASE == 2
-  (void)faio::net::endpoint::from_string("[1::2::3]:80");
+  (void)faio::net::Endpoint::from_string("[1::2::3]:80");
 #elif FAIO_COMPILE_CASE == 3
-  (void)faio::net::endpoint::from_string("127.0.0.1:65536");
+  (void)faio::net::Endpoint::from_string("127.0.0.1:65536");
 #elif FAIO_COMPILE_CASE == 4
-  (void)faio::net::endpoint::from_string("127.0.0.1:80\0ignored");
+  (void)faio::net::Endpoint::from_string("127.0.0.1:80\0ignored");
 #elif FAIO_COMPILE_CASE == 5
   constexpr std::expected<int, int> result{42};
   static_assert(faio::match(result, faio::ok([](int value) { return value; }), faio::err([](int) {

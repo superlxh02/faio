@@ -7,48 +7,45 @@
 #include <fcntl.h>
 
 namespace faio::io::detail {
-class open_awaiter : public io_registrant_awaiter<open_awaiter> {
-  using base_type = io_registrant_awaiter<open_awaiter>;
+class OpenAwaiter : public IoRegistrantAwaiter<OpenAwaiter, TypedRequest<OperationKind::OPEN>> {
+  using BaseType = IoRegistrantAwaiter<OpenAwaiter, TypedRequest<OperationKind::OPEN>>;
 
  public:
   /** @brief 构造文件打开请求。 */
-  open_awaiter(native_descriptor directory, const char* path, int flags, mode_t mode)
-      : base_type{[&] {
-          io_request r;
-          r.kind = operation_kind::OPEN;
+  OpenAwaiter(NativeDescriptor directory, const char* path, int flags, mode_t mode)
+      : BaseType{[&] {
+          TypedRequest<OperationKind::OPEN> r;
 #if defined(_WIN32)
-          r.native_kind = native_handle_kind::WINDOWS_HANDLE;
-          r.bypass_resource_registration = true;
+          r.native_kind_ = NativeHandleKind::WINDOWS_HANDLE;
 #endif
-          r.fd = directory;
-          r.path = path ? path : "";
-          r.flags = flags;
-          r.argument = static_cast<int>(mode);
+          r.fd_ = directory;
+          r.path_ = path ? path : "";
+          r.flags_ = flags;
+          r.argument_ = static_cast<int>(mode);
           return r;
         }()} {
   }
 
   /** @brief 构造文件打开请求。 */
-  open_awaiter(const char* path, int flags, mode_t mode)
-      : open_awaiter{AT_FDCWD, path, flags, mode} {}
+  OpenAwaiter(const char* path, int flags, mode_t mode)
+      : OpenAwaiter{AT_FDCWD, path, flags, mode} {}
 
 #if defined(_WIN32)
   /** @brief 取得异步操作结果。 */
-  auto await_resume() const noexcept -> expected<HANDLE>{
-
+  auto await_resume() const noexcept -> Expected<HANDLE> {
+    this->release_result_cleanup();
+    const auto& result = this->completion_result();
+    if (!result)
+      return std::unexpected{result.error()};
+    return reinterpret_cast<HANDLE>(*result);
+  }
 #else
-  auto await_resume() const noexcept -> expected<native_descriptor> {
+  auto await_resume() const noexcept -> Expected<NativeDescriptor> {
+    this->release_result_cleanup();
+    return this->completion_result();
+  }
 #endif
-      if (this->_user_data.result < 0) return std::unexpected {
-        decode_io_error(static_cast<int>(-this->_user_data.result), this->_user_data.transferred)
-      };
-#if defined(_WIN32)
-  return reinterpret_cast<HANDLE>(static_cast<native_descriptor>(this->_user_data.result));
-#else
-    return static_cast<native_descriptor>(this->_user_data.result);
-#endif
-}
-};  // namespace faio::io::detail
+};
 }  // namespace faio::io::detail
 
 #if defined(__linux__)
@@ -57,13 +54,13 @@ class open_awaiter : public io_registrant_awaiter<open_awaiter> {
 
 namespace faio::io {
 inline auto open(const char* path, int flags, mode_t mode = 0666) {
-  return detail::open_awaiter{path, flags, mode};
+  return detail::OpenAwaiter{path, flags, mode};
 }
 
-inline auto openat(detail::native_descriptor directory,
+inline auto openat(detail::NativeDescriptor directory,
                    const char* path,
                    int flags,
                    mode_t mode = 0666) {
-  return detail::open_awaiter{directory, path, flags, mode};
+  return detail::OpenAwaiter{directory, path, flags, mode};
 }
 }  // namespace faio::io

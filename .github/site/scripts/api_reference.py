@@ -82,28 +82,28 @@ def public_text(value, spec):
         '::faio::net::unix::detail::': 'faio::net::unix::',
         'faio::net::unix::detail::': 'faio::net::unix::',
         '::faio::net::detail::': 'faio::net::', 'faio::net::detail::': 'faio::net::',
-        '::faio::': 'faio::', 'detail::endpoint': 'endpoint',
-        'detail::ipv4_addr': 'ipv4_addr', 'detail::ipv6_addr': 'ipv6_addr',
-        'detail::host_port': 'host_port', 'detail::owned_native_socket': 'owned_native_socket',
+        '::faio::': 'faio::', 'detail::Endpoint': 'Endpoint',
+        'detail::Ipv4Addr': 'Ipv4Addr', 'detail::Ipv6Addr': 'Ipv6Addr',
+        'detail::HostPort': 'HostPort', 'detail::OwnedNativeSocket': 'OwnedNativeSocket',
     }
     for old, new in replacements.items():
         value = value.replace(old, new)
     # The task APIs map void results to monostate; the implementation aliases
     # themselves are not available through a public name.
-    value = re.sub(r'\b(?:faio::)?detail::(?:joined_value|handle_value)\s*<\s*(\w+)\s*>',
+    value = re.sub(r'\b(?:faio::)?detail::(?:JoinedValue|HandleValue|joined_value|handle_value)\s*<\s*(\w+)\s*>',
                    r'std::conditional_t<std::is_void_v<\1>, std::monostate, \1>', value)
     if spec['public'].startswith('faio::io::unix::'):
-        value = re.sub(r'\bnative_descriptor\b', 'int', value)
+        value = re.sub(r'\b(?:NativeDescriptor|native_descriptor)\b', 'int', value)
     for old, new in spec.get('bindings', {}).items():
         value = re.sub(r'\b' + re.escape(old) + r'\b', new, value)
-    if spec.get('parent') == 'faio::net::tcp_stream':
-        value = re.sub(r'basic_(read_half|write_half)\s*<\s*tcp_stream,\s*endpoint,\s*(true|false)\s*>',
-                       lambda m: ('owned_' if m[2] == 'true' else '') + m[1], value)
-    for short in ('mutex', 'semaphore', 'condition_variable', 'latch', 'barrier'):
-        value = re.sub(r'\b(?:faio::sync::)?basic_' + short + r'\s*<\s*(?:faio::)?default_scheduler\s*>', 'faio::sync::' + short, value)
-    value = re.sub(r'\b(?:faio::)?basic_scope_context\s*<\s*(?:faio::)?default_scheduler\s*>', 'faio::scope_context', value)
-    for alias in ('datagram_message', 'datagram_send', 'owned_datagram'):
-        value = re.sub(r'\b' + alias + r'\s*<\s*(?:faio::net::)?endpoint\s*>', alias, value)
+    if spec.get('parent') == 'faio::net::TcpStream':
+        value = re.sub(r'Basic(ReadHalf|WriteHalf)\s*<\s*TcpStream,\s*Endpoint,\s*(true|false)\s*>',
+                       lambda m: ('Owned' if m[2] == 'true' else '') + m[1], value)
+    for short in ('Mutex', 'Semaphore', 'ConditionVariable', 'Latch', 'Barrier'):
+        value = re.sub(r'\b(?:faio::sync::)?Basic' + short + r'\s*<\s*(?:faio::)?DefaultScheduler\s*>', 'faio::sync::' + short, value)
+    value = re.sub(r'\b(?:faio::)?BasicScopeContext\s*<\s*(?:faio::)?DefaultScheduler\s*>', 'faio::ScopeContext', value)
+    for alias in ('datagram_message_t', 'datagram_send_t', 'owned_datagram_t'):
+        value = re.sub(r'\b' + alias + r'\s*<\s*(?:faio::net::)?Endpoint\s*>', alias, value)
     return re.sub(r'\s+', ' ', value).strip()
 
 
@@ -154,15 +154,15 @@ def declaration(member, spec, owner=None):
         return None
     result_type = public_text(text(member.find('type')), spec)
     # Applications await these operations or infer the native handle type.
-    if (result_type in {'awaiter', 'guard_awaiter', 'acquire_awaiter', 'permit_awaiter',
-                        'send_operation', 'recv_operation', 'native_socket_type'}
+    if (result_type in {'Awaiter', 'GuardAwaiter', 'AcquireAwaiter', 'PermitAwaiter',
+                        'SendOperation', 'RecvOperation', 'NativeSocketType'}
             or spec['public'] == 'faio::this_coro' and result_type == name + '_t'):
         result_type = 'auto'
     parameters = []
     for index, param in enumerate(member.findall('param')):
         param_type = public_text(text(param.find('type')), spec)
-        if param_type == 'native_socket_type' and spec['public'] == 'faio::net::owned_native_socket':
-            param_type = 'decltype(owned_native_socket{}.get())'
+        if param_type == 'NativeSocketType' and spec['public'] == 'faio::net::OwnedNativeSocket':
+            param_type = 'decltype(OwnedNativeSocket{}.get())'
         param_name = param.findtext('declname')
         if not param_type or param_type == 'void':
             continue
@@ -172,7 +172,7 @@ def declaration(member, spec, owner=None):
         parameters.append((param_type, param_name, default))
     qualifiers = public_text(suffix(args), spec)
     signature = ' '.join([result_type, name, *(p[0] for p in parameters), qualifiers])
-    if re.search(r'\bdetail::|\b(?:resource_state|socket|task_promise|handle_type|awaiter|scope_state|state)\b', signature):
+    if re.search(r'\bdetail::|\b(?:ResourceState|Socket|TaskPromise|HandleType|Awaiter|BasicScopeState|State)\b', signature):
         return None
     # Constructors of mixin/base implementation classes are never user factories.
     if owner and not constructor and not result_type and name != 'operator bool':
@@ -305,10 +305,10 @@ def generate(model):
             entries.append('/** ' + values[item] + ' */ ' + item + (' ' + initializer if initializer else ''))
         output.append('namespace ' + namespace + ' {\n/** @brief ' + brief + '\n * @ingroup ' + group + '\n */\nenum class ' + name + ' {\n' + ',\n'.join(entries) + '\n};\n}')
     for namespace, alias, target, group, brief in [
-        ('faio','expected','std::expected<T, error>','errors','成功值或 faio::error；void 表示成功无业务值。'),
-        ('faio::fs','path','std::filesystem::path','filesystem','文件系统路径值。'),
+        ('faio','Expected','std::expected<T, Error>','errors','成功值或 faio::Error；void 表示成功无业务值。'),
+        ('faio::fs','Path','std::filesystem::path','filesystem','文件系统路径值。'),
     ]:
-        output.append('namespace ' + namespace + ' {\n/** @brief ' + brief + '\n * @ingroup ' + group + '\n */\n' + ('template <class T>\n' if alias == 'expected' else '') + 'using ' + alias + ' = ' + target + ';\n}')
+        output.append('namespace ' + namespace + ' {\n/** @brief ' + brief + '\n * @ingroup ' + group + '\n */\n' + ('template <class T>\n' if alias == 'Expected' else '') + 'using ' + alias + ' = ' + target + ';\n}')
     for spec in EXPORTS:
         if spec.get('parent'):
             continue
@@ -339,7 +339,7 @@ def generate(model):
     if 'UNRESOLVED' in generated:
         raise RuntimeError('Incomplete API documentation')
     (PUBLIC / 'public.hpp').write_text(generated, encoding='utf-8')
-    periodic = model.get('faio::time::detail::interval_timer')
+    periodic = model.get('faio::time::detail::IntervalTimer')
     periodic_docs = {
         'tick':('等待下一个周期触发。','co_await 后无业务返回值；遵循当前 MissedTickBehavior 推进下次 deadline。',{}),
         'period':('读取固定周期。','返回 chrono::nanoseconds。',{}),
@@ -347,22 +347,22 @@ def generate(model):
         'reset_immediately':('让下次 tick 立即就绪。','无返回值。',{}),
         'reset_after':('在相对时长后触发下一次。','无返回值。',{'after':'从当前时间起计算的纳秒时长。'}),
         'reset_at':('设置下次触发的绝对时间。','无返回值。',{'deadline':'steady_clock 的绝对时间点。'}),
-        'missed_tick_behavior':('读取错过触发时的策略。','返回 MissedTickBehavior；初始为 Burst。',{}),
-        'set_missed_tick_behavior':('替换错过触发时的策略。','无返回值。',{'behavior':'Burst、Delay 或 Skip。'}),
+        'missed_tick_behavior':('读取错过触发时的策略。','返回 MissedTickBehavior；初始为 BURST。',{}),
+        'set_missed_tick_behavior':('替换错过触发时的策略。','无返回值。',{'behavior':'BURST、DELAY 或 SKIP。'}),
     }
     page = ['/** @page periodic_timer 周期定时器返回对象', ' * @ingroup time', ' * interval / interval_at 的返回对象用 auto 保存，无需命名其类型。', ' * @code{.cpp}', ' * auto timer = faio::time::interval(std::chrono::seconds{1});', ' * co_await timer.tick();', ' * @endcode']
     found = set()
     for member in periodic.findall('./sectiondef/memberdef'):
         name = member.findtext('name')
-        if member.get('kind') != 'function' or member.get('prot') != 'public' or name == 'interval_timer':
+        if member.get('kind') != 'function' or member.get('prot') != 'public' or name == 'IntervalTimer':
             continue
         if name not in periodic_docs:
             raise RuntimeError('Missing periodic timer documentation: ' + name)
         found.add(name)
         brief, returns, params = periodic_docs[name]
-        spec = {'source':'faio::time::detail::interval_timer','public':'周期定时器返回对象'}
+        spec = {'source':'faio::time::detail::IntervalTimer','public':'周期定时器返回对象'}
         signature, arguments, _, _ = declaration(member, spec, 'timer')
-        signature = re.sub(r'\bsleep_awaiter\b', 'auto', signature)
+        signature = re.sub(r'\bSleepAwaiter\b', 'auto', signature)
         page += [' * @section periodic_' + name + ' ' + name + '()', ' * ' + brief, ' * @code{.cpp}', ' * ' + signature, ' * @endcode']
         for _, parameter, _ in arguments:
             page += [' * - **' + parameter + '**：' + params[parameter]]
@@ -437,7 +437,7 @@ def validate_reference(report, output):
         if path.suffix not in ('.html', '.js'):
             continue
         source = path.read_text(encoding='utf-8')
-        if re.search(r'detail(?:::|/|_1_1)|resource_state|UNRESOLVED|\bspdlog\b', source):
+        if re.search(r'detail(?:::|/|_1_1)|ResourceState|resource_state|UNRESOLVED|\bspdlog\b', source):
             raise RuntimeError('Implementation symbol leaked into API reference: ' + path.name)
         if path.name.endswith('_source.html') or path.name == 'files.html':
             raise RuntimeError('Source index leaked into API reference: ' + path.name)

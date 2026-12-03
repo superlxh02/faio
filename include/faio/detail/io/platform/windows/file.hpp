@@ -3,7 +3,7 @@
  * @file faio/detail/io/platform/windows/file.hpp
  * @brief 低层文件接口的 UTF-8 路径和有界服务适配。
  */
-#include "faio/detail/io/protocol/request.hpp"
+#include "faio/detail/io/protocol/typed_request.hpp"
 #include "faio/detail/io/platform/windows/error.hpp"
 #include <algorithm>
 #include <array>
@@ -36,27 +36,27 @@ inline std::mutex& implicit_cursor_mutex(HANDLE handle) noexcept {
 }
 
 /**  @brief 查询真实句柄是否只有追加权限，支持借用的外部 CreateFile 句柄。 */
-inline expected<bool> append_only_handle(HANDLE handle) noexcept {
-  using query_fn = NTSTATUS(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
-  using error_fn = ULONG(WINAPI*)(NTSTATUS);
-  static auto query = reinterpret_cast<query_fn>(
+inline Expected<bool> append_only_handle(HANDLE handle) noexcept {
+  using QueryFn = NTSTATUS(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+  using ErrorFn = ULONG(WINAPI*)(NTSTATUS);
+  static auto query = reinterpret_cast<QueryFn>(
       ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtQueryObject"));
-  static auto translate = reinterpret_cast<error_fn>(
+  static auto translate = reinterpret_cast<ErrorFn>(
       ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "RtlNtStatusToDosError"));
   if (!query || !translate)
     return std::unexpected{make_windows_error(ERROR_PROC_NOT_FOUND)};
 
-  struct basic_information {
-    ULONG attributes{};           /**< PUBLIC_OBJECT_BASIC_INFORMATION 的公开固定布局。 */
-    ACCESS_MASK granted_access{}; /**< 查询到的 Windows 句柄访问权限掩码。 */
-    ULONG handle_count{}, pointer_count{},
-        reserved[10]{}; /**< Windows 原生布局要求的保留字段，业务逻辑不解释其内容。 */
+  struct basic_information_t {
+    ULONG attributes_{};           /**< PUBLIC_OBJECT_BASIC_INFORMATION 的公开固定布局。 */
+    ACCESS_MASK granted_access_{}; /**< 查询到的 Windows 句柄访问权限掩码。 */
+    ULONG handle_count_{}, pointer_count_{},
+        reserved_[10]{}; /**< Windows 原生布局要求的保留字段，业务逻辑不解释其内容。 */
   } information;
 
   const NTSTATUS status = query(handle, 0, &information, sizeof(information), nullptr);
   if (status < 0)
     return std::unexpected{make_windows_error(translate(status))};
-  const ACCESS_MASK access = information.granted_access;
+  const ACCESS_MASK access = information.granted_access_;
   return (access & FILE_APPEND_DATA) && !(access & FILE_WRITE_DATA);
 }
 
@@ -114,27 +114,23 @@ inline std::int64_t update_file_position(HANDLE handle, std::uint64_t position) 
  *  @brief 低层默认 read/write 使用并推进 OS 游标；不将 UINT64_MAX 传给
  * ReadFile。
  */
-inline std::int64_t scalar_file(detail::io_request& request) noexcept {
-  HANDLE handle = reinterpret_cast<HANDLE>(request.fd);
-  const bool writing = request.kind == detail::operation_kind::WRITE;
-  owned_file_handle event{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+template <class Request>
+inline std::int64_t scalar_file(Request& request) noexcept {
+  HANDLE handle = reinterpret_cast<HANDLE>(request.fd_);
+  const bool writing = request.kind_ == detail::OperationKind::WRITE;
+  void* buffer;
+  if constexpr (Request::kind == detail::OperationKind::WRITE)
+    buffer = const_cast<void*>(request.const_buffer_);
+  else
+    buffer = request.buffer_;
+  OwnedFileHandle event{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
   if (!event)
     return -encode_windows_error(::GetLastError());
-  if (!request.windows_implicit_cursor)
-    return file_transfer(handle,
-                         event.get(),
-                         writing ? const_cast<void*>(request.const_buffer) : request.buffer,
-                         request.length,
-                         request.offset,
-                         writing);
+  if (!request.windows_implicit_cursor_)
+    return file_transfer(handle, event.get(), buffer, request.length_, request.offset_, writing);
   const DWORD type = ::GetFileType(handle);
   if (type != FILE_TYPE_DISK)
-    return file_transfer(handle,
-                         event.get(),
-                         writing ? const_cast<void*>(request.const_buffer) : request.buffer,
-                         request.length,
-                         0,
-                         writing);
+    return file_transfer(handle, event.get(), buffer, request.length_, 0, writing);
   std::lock_guard lock(implicit_cursor_mutex(handle));
   std::uint64_t position{};
   if (auto error = query_file_position(handle, position); error)
@@ -146,13 +142,8 @@ inline std::int64_t scalar_file(detail::io_request& request) noexcept {
       return -encode_windows_error(static_cast<std::uint32_t>(access.error().value()));
     append = *access;
   }
-  const auto count =
-      file_transfer(handle,
-                    event.get(),
-                    writing ? const_cast<void*>(request.const_buffer) : request.buffer,
-                    request.length,
-                    append ? UINT64_MAX : position,
-                    writing);
+  const auto count = file_transfer(
+      handle, event.get(), buffer, request.length_, append ? UINT64_MAX : position, writing);
   if (count < 0)
     return count;
   if (append && count) {
@@ -172,16 +163,17 @@ inline std::int64_t scalar_file(detail::io_request& request) noexcept {
  * @details 不使用依赖 CRT 代码页的 path(char*) 转换。该边界为 noexcept，
  *          拒绝截断路径、未知 flags 和文本转换；服务线程从不因路径异常退出。
  */
-inline std::int64_t open_file(detail::io_request& request) noexcept {
+template <class Request>
+inline std::int64_t open_file(Request& request) noexcept {
   try {
-    if (request.path.empty() || request.path.find('\0') != std::string::npos)
+    if (request.path_.empty() || request.path_.find('\0') != std::string::npos)
       return -EINVAL;
-    if (request.path.size() > INT_MAX)
+    if (request.path_.size() > INT_MAX)
       return -ENAMETOOLONG;
     const int characters = ::MultiByteToWideChar(CP_UTF8,
                                                  MB_ERR_INVALID_CHARS,
-                                                 request.path.data(),
-                                                 static_cast<int>(request.path.size()),
+                                                 request.path_.data(),
+                                                 static_cast<int>(request.path_.size()),
                                                  nullptr,
                                                  0);
     if (!characters)
@@ -189,13 +181,13 @@ inline std::int64_t open_file(detail::io_request& request) noexcept {
     std::wstring path(static_cast<std::size_t>(characters), L'\0');
     if (!::MultiByteToWideChar(CP_UTF8,
                                MB_ERR_INVALID_CHARS,
-                               request.path.data(),
-                               static_cast<int>(request.path.size()),
+                               request.path_.data(),
+                               static_cast<int>(request.path_.size()),
                                path.data(),
                                characters))
       return -encode_windows_error(::GetLastError());
     std::replace(path.begin(), path.end(), L'/', L'\\');
-    const int flags = request.flags;
+    const int flags = request.flags_;
     constexpr int supported = _O_WRONLY | _O_RDWR | _O_APPEND | _O_CREAT | _O_TRUNC | _O_EXCL
                               | _O_BINARY | _O_NOINHERIT | _O_RANDOM | _O_SEQUENTIAL | _O_TEMPORARY
                               | _O_SHORT_LIVED
@@ -230,11 +222,11 @@ inline std::int64_t open_file(detail::io_request& request) noexcept {
       attributes = (attributes & ~FILE_ATTRIBUTE_NORMAL) | FILE_ATTRIBUTE_TEMPORARY;
     if (flags & _O_TEMPORARY)
       attributes |= FILE_FLAG_DELETE_ON_CLOSE;
-    if ((flags & _O_CREAT) && !(request.argument & 0200))
+    if ((flags & _O_CREAT) && !(request.argument_ & 0200))
       attributes |= FILE_ATTRIBUTE_READONLY;
 
     const auto finish_open = [=](HANDLE value) noexcept -> std::int64_t {
-      owned_file_handle handle{value};
+      OwnedFileHandle handle{value};
       if (initial_access != access) {
         HANDLE narrowed = ::ReOpenFile(handle.get(),
                                        access,
@@ -254,22 +246,22 @@ inline std::int64_t open_file(detail::io_request& request) noexcept {
     else if (flags & _O_TRUNC)
       disposition = TRUNCATE_EXISTING;
     const bool rooted = path.front() == L'\\' || (path.size() > 1 && path[1] == L':');
-    if (request.fd != AT_FDCWD && !rooted) {
-      using create_fn = NTSTATUS(NTAPI*)(PHANDLE,
-                                         ACCESS_MASK,
-                                         POBJECT_ATTRIBUTES,
-                                         PIO_STATUS_BLOCK,
-                                         PLARGE_INTEGER,
-                                         ULONG,
-                                         ULONG,
-                                         ULONG,
-                                         ULONG,
-                                         PVOID,
-                                         ULONG);
-      using error_fn = ULONG(WINAPI*)(NTSTATUS);
-      static auto create = reinterpret_cast<create_fn>(
+    if (request.fd_ != AT_FDCWD && !rooted) {
+      using CreateFn = NTSTATUS(NTAPI*)(PHANDLE,
+                                        ACCESS_MASK,
+                                        POBJECT_ATTRIBUTES,
+                                        PIO_STATUS_BLOCK,
+                                        PLARGE_INTEGER,
+                                        ULONG,
+                                        ULONG,
+                                        ULONG,
+                                        ULONG,
+                                        PVOID,
+                                        ULONG);
+      using ErrorFn = ULONG(WINAPI*)(NTSTATUS);
+      static auto create = reinterpret_cast<CreateFn>(
           ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtCreateFile"));
-      static auto translate = reinterpret_cast<error_fn>(
+      static auto translate = reinterpret_cast<ErrorFn>(
           ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "RtlNtStatusToDosError"));
       if (!create || !translate)
         return -encode_windows_error(ERROR_PROC_NOT_FOUND);
@@ -280,7 +272,7 @@ inline std::int64_t open_file(detail::io_request& request) noexcept {
                           path.data()};
       OBJECT_ATTRIBUTES attributes{};
       attributes.Length = sizeof(attributes);
-      attributes.RootDirectory = reinterpret_cast<HANDLE>(request.fd);
+      attributes.RootDirectory = reinterpret_cast<HANDLE>(request.fd_);
       attributes.ObjectName = &name;
       attributes.Attributes = 0x40;
       IO_STATUS_BLOCK status{};
@@ -299,7 +291,7 @@ inline std::int64_t open_file(detail::io_request& request) noexcept {
           &status,
           nullptr,
           (flags & _O_SHORT_LIVED ? FILE_ATTRIBUTE_TEMPORARY : FILE_ATTRIBUTE_NORMAL)
-              | ((flags & _O_CREAT) && !(request.argument & 0200) ? FILE_ATTRIBUTE_READONLY : 0),
+              | ((flags & _O_CREAT) && !(request.argument_ & 0200) ? FILE_ATTRIBUTE_READONLY : 0),
           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
           native_disposition,
           native_options,
@@ -358,17 +350,18 @@ inline std::int64_t open_file(detail::io_request& request) noexcept {
  * @details Windows ReadFileScatter 对页对齐有特殊限制，通用 iovec 按元素执行。
  *          hEvent 低位禁止向 IOCP 投递这些 lane 私有操作，避免双重完成。
  */
-inline std::int64_t vectored_file(detail::io_request& request) noexcept {
-  if (request.flags)
+template <class Request>
+inline std::int64_t vectored_file(Request& request) noexcept {
+  if (request.flags_)
     return -EOPNOTSUPP;
-  HANDLE handle = reinterpret_cast<HANDLE>(request.fd);
-  const bool writing = request.kind == detail::operation_kind::WRITEV;
-  owned_file_handle event{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+  HANDLE handle = reinterpret_cast<HANDLE>(request.fd_);
+  const bool writing = request.kind_ == detail::OperationKind::WRITEV;
+  OwnedFileHandle event{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
   if (!event)
     return -encode_windows_error(::GetLastError());
-  const bool tracked = request.windows_implicit_cursor && ::GetFileType(handle) == FILE_TYPE_DISK;
+  const bool tracked = request.windows_implicit_cursor_ && ::GetFileType(handle) == FILE_TYPE_DISK;
   std::unique_lock<std::mutex> lock;
-  std::uint64_t offset = request.offset, total{};
+  std::uint64_t offset = request.offset_, total{};
   bool append = false;
   if (tracked) {
     lock = std::unique_lock<std::mutex>{implicit_cursor_mutex(handle)};
@@ -380,10 +373,10 @@ inline std::int64_t vectored_file(detail::io_request& request) noexcept {
         return -encode_windows_error(static_cast<std::uint32_t>(access.error().value()));
       append = *access;
     }
-  } else if (request.windows_implicit_cursor)
+  } else if (request.windows_implicit_cursor_)
     offset = 0;
   std::int64_t error{};
-  for (const auto& vector : request.vectors) {
+  for (const auto& vector : request.vectors_) {
     if (!vector.iov_len)
       continue;
     const auto bytes = file_transfer(handle,

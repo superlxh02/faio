@@ -1,252 +1,96 @@
-# 协程并发
+# 协程并发组合
 
-`faio::sync` 和组合器解决两类不同的问题。同步原语保护共享状态、等待条件和消息传递；组合器管理多个任务之间的启动、等待、竞速和收束。同步原语决定谁能碰数据，组合器决定任务何时开始、谁等谁、失败怎样传播。
+单个 `faio::Task<T>` 解决了一项异步任务的表达，实际业务里往往需要同时推进多个任务，比如等一批请求全部返回、让主备接口竞速，或者在一次连接期间派生若干后台子任务。faio 提供了一组结构化并发组合器来编排多任务生命周期；在协程编程中，优先用组合器和消息通道组织并发，比直接引入共享锁更简洁安全。
 
-## 协程同步
+## 组合器的共同规则
 
-同步原语位于 `faio::sync`。等待时挂起当前协程，工作线程可以继续执行其他任务；通知到达后，协程恢复到所属调度域继续运行。互斥锁和信号量按 FIFO 交接等待者；其他原语的唤醒顺序不应当作公平性保证。
+调用 `join(...)`、`select(...)` 或 `scope(...)` 时只构造组合对象，里面的分支要等外层真正 `co_await` 或 `block_on()` 时才开始运行。它们共享同一套结构化生命周期约定：
 
-等待操作本身可以被取消。阻塞在 `scoped_lock()`、`wait()`、`acquire()` 或 `recv()` 上的协程收到停止请求时，会抛出 `faio::operation_cancelled`。调用方需要保证取消路径上的锁、许可和缓冲区状态仍然正确。
+- **惰性启动**：创建组合器本身不会启动任何分支，真正驱动从等待它开始。
+- **同调度器约束**：参与组合的分支必须使用同一个静态调度器 `S`；需要跨运行时时，先用 `on()` 转换再组合。
+- **借用安全**：如果分支借用了调用方的局部变量，只要这些变量活到组合器返回就安全，因为组合器返回时不会还有分支留在后台读写它们。
+- **退出前排空**：组合器绝不会把落选分支丢在后台不管。即使胜者已经产生，组合器也会先请求落选分支停止并等它们退出，然后才把控制权交回调用方。
+- **协作取消传播**：父任务的停止请求会自动传给分支，组合器在需要时也会主动向分支发起停止；具体多快退出取决于分支是否在等待点和循环里检查停止令牌。
 
-### 互斥锁与条件变量
+## 等待全部完成
 
-共享状态用 `faio::sync::mutex` 保护。`scoped_lock()` 返回 RAII 守卫，离开作用域自动解锁：
+### `join`：固定数量，等全部结束
 
-```cpp
-struct config {
-  faio::sync::mutex mutex;
-  faio::sync::condition_variable changed;
-  std::optional<std::string> value;
-};
-
-faio::task<void> publish(config& config) {
-  {
-    auto guard = co_await config.mutex.scoped_lock();
-    config.value.emplace("catalog");
-  }
-  config.changed.notify_all();
-}
-
-faio::task<void> wait_ready(config& config) {
-  auto guard = co_await config.mutex.scoped_lock();
-  co_await config.changed.wait(config.mutex, [&] { return config.value.has_value(); });
-  const std::string name = *config.value;
-}
-```
-
-`condition_variable::wait(mutex, predicate)` 在进入等待前释放锁，被唤醒后重新取得锁，再检查谓词。谓词为假时继续等待，所以通知丢失、虚假唤醒和多个等待者争抢同一个条件都不会破坏循环。
-
-`notify_one()` 只唤醒一个等待者，`notify_all()` 唤醒全部。通知应该在释放锁之后发出：如果持锁通知，被唤醒的任务会立刻阻塞在重新取锁上，增加一次无意义的调度。通知只表示状态可能变化，共享状态的读写仍要放在锁内。
-
-需要手动 `lock()` 时，每条异常路径都必须配对 `unlock()`。能用 `scoped_lock()` 就不要手写，尤其是在 `co_await` 可能抛 `operation_cancelled` 的代码里。
-
-条件变量等待被取消时，会先用不可取消的方式重新取得用户锁，再抛出 `operation_cancelled`。这样调用方在异常路径上仍然持有锁，可以安全地检查或修复共享状态。
-
-### 信号量
-
-限制并发配额时用 `faio::sync::semaphore`。`acquire()` 取得一个计数，`release()` 归还；`acquire_permit()` 返回 RAII 许可，析构时自动归还：
-
-```cpp
-faio::task<void> handle_request(faio::sync::semaphore& slots) {
-  auto permit = co_await slots.acquire_permit();
-  co_await faio::time::sleep(10ms);
-}
-```
-
-构造时传入初始计数，例如 `faio::sync::semaphore slots{2}` 表示最多两个任务同时进入。`try_acquire()` 不等待，配额不足时返回 `false`；`release(count)` 一次归还多个许可。
-
-信号量只限制数量，不保护信号量之外的数据。共享数据仍要由互斥锁或消息传递保护。许可应该覆盖整个需要限额的临界区；如果只包住创建任务的几行代码，限额就失去意义。
-
-`acquire()` 的等待也可以被取消。拿到许可后要把许可放进 RAII 对象，否则异常路径会泄漏配额。
-
-### 闩与屏障
-
-一次性倒计数由 `faio::sync::latch` 完成。`count_down()` 减一，`wait()` 等到计数归零：
-
-```cpp
-faio::sync::latch ready{1};
-
-faio::task<void> initialize() {
-  co_await load_config();
-  ready.count_down();
-}
-
-faio::task<void> use_config() {
-  co_await ready.wait();
-  // 配置已经就绪
-}
-```
-
-`latch` 只释放一次，计数归零后不能再重置。它适合一次初始化、多个任务等待的场景；多个等待者可以同时被唤醒。
-
-固定数量的参与者分轮同步时用 `faio::sync::barrier`。每个参与者调用 `arrive_and_wait()`，最后到达的一个释放整轮，然后屏障进入下一轮：
-
-```cpp
-faio::sync::barrier phase{worker_count};
-
-faio::task<void> worker(int index) {
-  for (int round = 0; round < rounds; ++round) {
-    compute_part(index, round);
-    co_await phase.arrive_and_wait();
-  }
-}
-```
-
-屏障的参与者数量在构造时确定，不能中途改变。某个参与者提前退出或不再到达，其余参与者会停在某一轮上；为屏障设计任务时，要保证参与者数量稳定，并且退出路径不会跳过 `arrive_and_wait()`。
-
-`latch` 适合只发生一次的初始化信号；`barrier` 适合多轮并行计算，每轮结束后再一起进入下一轮。
-
-### MPSC 通道
-
-任务之间传消息用有界的 `faio::sync::mpsc<T>`。`make(capacity)` 返回发送端和接收端，容量必须大于零：
-
-```cpp
-auto [sender, receiver] = faio::sync::mpsc<int>::make(8);
-
-const auto sent = co_await sender.send(1);  // 队列满时挂起
-if (!sent) return;                          // 通道已关闭
-auto value = co_await receiver.recv();   // 队列空时挂起
-```
-
-`send()` 在队列满时等待消费者释放空间，完成结果是 `expected<void>`；通道关闭后返回错误。`try_send()` 不等待，队列满时返回 `false`。`recv()` 在队列空时等待，返回 `expected<T>`；通道关闭且队列排空后返回 `CLOSED_CHANNEL`。`try_recv()` 暂时为空返回 `nullopt`，与关闭状态分开。
-
-发送端可以复制给多个生产者；接收端同一时刻保留一个未完成的 `recv`。最后一个发送端关闭后，接收端排空队列并观察到关闭。关闭不会丢弃队列中已经入队的数据，消费者仍应把剩余消息读完。
-
-有界通道是背压工具。容量越小，内存占用越低，生产者也越容易停在 `send()` 上；容量越大，突发流量吸收得越多，但消费者崩溃时积压也越多。
-
-### 同步原语的选择
-
-| 需求 | 接口 | 说明 |
-| --- | --- | --- |
-| 保护一段共享状态的读写 | `mutex` + `scoped_lock()` | 临界区尽量短，不要在持锁时阻塞 |
-| 等某个条件成立 | `condition_variable::wait()` | 谓词必须可重复检查 |
-| 限制同时执行的任务数 | `semaphore` | 只计数，不保护数据 |
-| 等一次初始化完成 | `latch` | 一次性，不可重置 |
-| 多轮同步所有参与者 | `barrier` | 参与者数量固定 |
-| 在任务之间传消息 | `mpsc<T>` | 有界队列，提供背压 |
-
-多个锁同时出现时，要为所有任务规定一致的加锁顺序，否则可能互相等待。同步原语只在同一调度器的任务之间使用；跨运行时通信走 `on()` 或消息通道，不要直接共享同一个互斥锁。
-
-## 协程并发组合
-
-组合器把多个 `task` 组织成一个新的 `task`。调用 `join(...)`、`select(...)` 或 `scope(...)` 时得到的是一个等待对象；分支要等组合器被 `co_await` 或 `block_on` 驱动时才启动。
-
-### 组合器的共同规则
-
-所有组合器都遵守同一套生命周期约束：
-
-- 创建组合器不会启动分支。它只记录要接纳哪些任务、结果怎样排列，真正的启动发生在等待它的时候。
-- 所有分支要使用同一个静态调度器 `S`。需要跨运行时执行时，先用 `on()` 转换，再交给组合器。
-- 分支借用调用方的数据时，这些数据要活到组合器返回，返回后不会还有分支在读写它们。
-- 组合器返回前会等待所有已接纳的分支退出。胜者已经确定时，落选分支也要完成清理，不会留在后台运行。
-- 停止请求是协作式的。组合器会转发父任务的停止请求，也会在需要时请求分支停止；分支是否响应，取决于它有没有在等待点和循环里检查停止令牌。
-- 失败处理按组合器分成几类。`join` 和 `join_all` 等全部分支退出后重抛第一个异常；`join_settled` 系列把每项结局收进 `task_outcome`；`select` 等胜者产生后停止落选分支，排空再重抛；`scope` 和 `task_group` 按各自的失败策略收束。
-
-### 组合器一览
-
-| 组合器 | 做什么 | 结果与注意 |
-| --- | --- | --- |
-| `join(tasks...)` | 等固定数量、类型可以不同的任务 | 按参数顺序返回 tuple；失败要等全部退出后重抛 |
-| `join_all(vector)` | 等数量在运行时决定、类型一致的任务 | 按输入下标返回 vector |
-| `join_settled(tasks...)` | 等固定数量的异构任务，保留每项结局 | 返回 `task_outcome` 的 tuple |
-| `join_all_settled(vector)` | 等动态数量的同类型任务，保留每项结局 | 返回 `task_outcome` 的 vector |
-| `join_all_limited(limit, tasks)` | 等全部任务，同时限制在途数量 | 返回 `task_outcome` 的 vector；`limit` 必须为正 |
-| `select(tasks...)` | 第一个进入终态的分支胜出 | 返回胜者下标和值；落选分支停止并等待退出 |
-| `select_success(tasks...)` | 跳过失败和停止，等第一个成功分支 | 全部失败时返回失败列表 |
-| `race_in(group, tasks...)` | 在已有任务组内竞速 | 胜者立即返回，落选分支交给组收尾 |
-| `complete_before(work, trigger)` | 工作与触发器竞速，触发器完成表示截止 | 返回 `deadline_outcome` |
-| `scope(body)` | 让子任务跟随一段代码的生命周期 | body 退出前排空全部子任务 |
-| `task_group(body)` | 在词法范围内动态接纳子任务 | 返回 `group_result`；默认失败即停 |
-| `with_stream(factory, body)` | 生产者按消费者节奏交付数据 | 容量为 1，生产者阻塞在 `emit()` |
-| `for_each_concurrent(limit, ...)` | 用固定窗口并发处理序列元素 | 在途处理数不超过 `limit` |
-| `shared_task` | 多个任务共享一次加载结果 | 工作只启动一次，结果只读 |
-| `serial_domain` | 让多项操作跨挂起点互斥 | 域内任务不能等待同一域的其他工作 |
-| `on(anchor, task)` | 把任务提交到另一个运行时 | 目标必须是已绑定的 `anchored_runtime` |
-| `with_stop_token(token, work)` | 让子任务同时接受父令牌和外部令牌 | 任一来源停止都会向下传播 |
-| `with_cleanup(body, cleanup)` | 任务退出后执行异步清理 | 清理在成功、失败、取消时都执行一次 |
-
-### join：固定数量，等全部结束
-
-`join` 接收固定数量、类型可以不同的任务。它启动所有分支，等它们全部退出，再把结果按参数顺序放进 tuple。
+当手头有几个编译期已知数量、彼此独立、返回值类型也不一定相同的任务，需要等全部结果再往下走时，用 `join`：
 
 ```cpp
 auto [user, orders] = co_await faio::join(load_user(id), load_orders(id));
 ```
 
-`task<void>` 没有值，tuple 里保留 `std::monostate` 占位，这样结果下标和参数位置仍然对应。
+`join` 并发启动所有分支，全部完成后按参数顺序打包成 `std::tuple` 返回（`Task<void>` 分支在 tuple 中以 `std::monostate` 占位）。如果其中某个分支抛了异常，它不会主动取消其余分支，而是等全部分支自然退出后，按参数顺序重抛第一个异常。
 
-有一个分支抛异常时，其他分支不会被取消。`join` 等所有分支退出，再按参数顺序重抛第一个异常。需要一个分支失败就尽快停止时，用 `task_group` 的 `fail_fast`，或者在分支里检查停止令牌。
+### `join_all`：数量在运行时决定
 
-这类组合适合同时读取用户和订单、并行加载多个配置。每个结果都要用，任务之间彼此独立。
-
-### join_all：数量在运行时决定
-
-`join_all` 接收 `std::vector<task<T>>`，任务类型一致，数量在运行时才知道。它返回同长度的 `vector<T>`，下标对应输入顺序。
+如果任务数量在运行时才确定，且返回类型一致，放入 `std::vector<Task<T>>` 后交给 `join_all`：
 
 ```cpp
-std::vector<faio::task<int>> jobs;
+std::vector<faio::Task<int>> jobs;
 for (int i = 0; i < 8; ++i)
   jobs.push_back(fetch(i));
 const auto values = co_await faio::join_all(std::move(jobs));
 ```
 
-空 vector 直接返回空 vector，不创建任务组。失败处理和 `join` 相同：一个分支失败不会取消其他分支，组合等全部退出后重抛第一个异常。
+`join_all` 按输入下标返回等长的 `std::vector<T>`（传入空 vector 直接返回空 vector），异常传播规则与 `join` 一致。
 
-任务来自循环或网络请求列表时，先用 `push_back` 收集，再 `std::move` 交给 `join_all`。
+### `join_settled` / `settle`：失败也保留结局
 
-### join_settled：失败也保留结局
-
-需要保留每个任务的结局时，用 `join_settled`。它把成功值、异常或停止原因装进 `task_outcome<T>`，不把分支异常直接抛给调用方。
+做健康检查、批量抓取或聚合查询时，往往不希望某一项失败就掀翻整批结果。`join_settled(tasks...)`、`join_all_settled(vector)` 与单任务 `settle(task)` 把每个分支的结局包装成 `TaskOutcome<T>`，不会直接向外抛异常：
 
 ```cpp
 auto outcomes = co_await faio::join_all_settled(std::move(queries));
 for (auto& outcome : outcomes) {
-  if (outcome.status() == faio::task_outcome_status::VALUE)
+  if (outcome.status() == faio::TaskOutcomeStatus::VALUE)
     prices.push_back(outcome.take_value());
 }
 ```
 
-`join_settled(tasks...)` 处理固定数量的异构任务，返回 `task_outcome` 的 tuple；`join_all_settled(vector)` 处理动态数量、类型一致的任务，返回 vector；`settle(task)` 处理单个任务。
+`TaskOutcome` 区分三种状态：`VALUE`（通过 `take_value()` 领取一次）、`ERROR_VALUE`（通过 `exception()` 读取）和 `STOPPED`（通过 `stop_reason()` 读取）。若对其中的某项仍想按异常抛出，直接调用 `value_or_throw()`。
 
-`task_outcome` 有三种状态：
+### `join_all_limited`：限制同时在途数量
 
-| 状态 | 含义 | 读取方式 |
-| --- | --- | --- |
-| `value` | 正常完成 | `take_value()`，领取一次 |
-| `error` | 抛出异常 | `exception()` |
-| `stopped` | 协作停止 | `stop_reason()` |
+批量任务数量很大时，为避免打爆下游连接池或文件描述符上限，用 `join_all_limited(limit, tasks)` 将同时在途的任务数限制在 `limit` 以内（`limit` 须为正），按输入顺序返回 `std::vector<TaskOutcome<T>>`；默认 `FAIL_FAST`，因停止而尚未启动的项记为 `STOPPED`。
 
-一个分支失败不会让其他分支收到停止请求。父任务停止时，正在运行的子任务会收到停止，因停止退出的项记为 `stopped`。`join_settled` 不抛分支异常；需要把失败重新抛出时，用 `value_or_throw()`。
+## 竞速与截止
 
-健康检查、批量导入、价格抓取这类流程，希望拿到每一项的结果再统一处理，用这一组接口。
+### `select`：第一个结束的胜出
 
-### select：第一个结束的胜出
-
-`select` 同时启动多个分支，第一个进入终态的分支胜出。终态可以是成功、异常或停止。
+同时发起主备请求或两个数据源竞速，谁先有结果就用谁时，用 `select`：
 
 ```cpp
 auto result = co_await faio::select(primary(), fallback());
-if (result.index == 0) {
-  const int value = std::get<0>(result.value);
+if (result.index_ == 0) {
+  const int value = std::get<0>(result.value_);
   faio::log::logger().info("primary: {}", value);
 } else {
-  const int value = std::get<1>(result.value);
+  const int value = std::get<1>(result.value_);
   faio::log::logger().info("fallback: {}", value);
 }
 ```
 
-返回值 `select_result` 记录胜者下标和同形状的 `variant`。`task<void>` 分支对应 `std::monostate`。
+`select` 返回的 `select_result_t` 中，`index_` 为胜出分支下标，`value_` 为对应形状的 `std::variant`（`Task<void>` 分支对应 `std::monostate`）。这里的「先完成」指最先进入终态（含异常或停止）；若胜者以异常结束，`select` 同样会先请求落选分支停止并排空，再重抛胜者异常。
 
-胜者以异常结束时，`select` 先请求落选分支停止，等它们全部退出，再重抛胜者异常。落选分支收到的是协作停止请求；如果分支忽略停止、卡在不可取消的操作上，`select` 会一直等下去。
+### `select_success`：等待第一个成功分支
 
-主备地址、两个数据源竞速、先返回先用的场景适合 `select`。需要全部结果时用 `join` 或 `join_all`。
+`select_success(tasks...)` 忽略单分支失败与停止，一直等到第一个成功分支出现后再停止并排空其余分支；若全部失败，则返回的 `winner_index_` 为空，`failures_` 按输入顺序保留每项失败诊断。
 
-### scope：子任务跟随一段代码
+### `race_in` 与 `complete_before`：组内竞速与截止边界
 
-`scope` 把一组子任务限制在 body 的生命周期内。body 接收 `scope_context&`，用 `owner.spawn(task)` 接纳子任务；body 返回时，`scope` 等待所有子任务退出。
+- `race_in(group, tasks...)`：在已有的 `task_group` 内发起竞速。胜者一到就立刻把结果交回调用方，落选分支留给任务组统一停止和排空，落选分支后续产生的异常可通过 `loser_error(index)` 查询。
+- `complete_before(work, trigger)`：为一段工作加上由任意触发器任务定义的截止边界，`trigger` 正常完成代表到期；返回的 `DeadlineOutcome` 明确区分 `VALUE`、`WORK_ERROR`、`TRIGGER_ERROR`、`DEADLINE` 和 `STOPPED`。
+
+## 结构化任务作用域
+
+### `scope`：子任务跟随一段代码
+
+在一次连接、请求或会话中派生若干后台子任务，并保证这段代码退出时子任务全部收尾，用 `scope`：
 
 ```cpp
-co_await faio::scope([&](faio::scope_context& owner) -> faio::task<void> {
+co_await faio::scope([&](faio::ScopeContext& owner) -> faio::Task<void> {
   owner.spawn(handle_connection(stream_a));
   owner.spawn(handle_connection(stream_b));
   co_await shutdown_signal.recv();
@@ -254,59 +98,69 @@ co_await faio::scope([&](faio::scope_context& owner) -> faio::task<void> {
 // 到这里，两个连接任务都已经退出
 ```
 
-子任务失败时，`scope` 请求其他子任务停止，排空后把异常抛给调用方。它不会在还有子任务运行时返回。
+body 返回时，`scope` 自动等待所有已派生的子任务退出；若中途有子任务抛异常，`scope` 会请求同组其他子任务停止，排空后再抛出异常。子任务可以借用覆盖整个 `scope` 的外层数据，但不能借用 body 内部的局部变量（body 返回时局部变量即销毁，而子任务可能仍在收尾）。
 
-子任务不能借用 body 返回时销毁的局部变量。需要跨作用域共享的数据放到堆上，或者让它的生命周期覆盖整个 `scope`。
+### `task_group`：运行中不断加入任务
 
-一个连接、一次请求、一段会话内部派生的工作，适合用 `scope` 管理。子任务数量在运行中持续增长时，改用 `task_group`。
-
-### task_group：运行中不断加入任务
-
-`task_group` 在一个 body 的词法范围内动态接纳任务。body 接收 `task_group_context&`，用 `group.spawn_observed(task)` 立即接纳并得到一个 `scoped_join_handle`，再通过 `co_await` 句柄领取 `task_outcome`。
+`task_group` 在词法范围内动态接纳子任务，并通过 `group.spawn_observed(task)` 返回 `ScopedJoinHandle` 以便在 body 内按需等待单个子任务的 `TaskOutcome`：
 
 ```cpp
-auto result = co_await faio::task_group([&](faio::task_group_context& group) -> faio::task<void> {
+auto result = co_await faio::task_group([&](faio::TaskGroupContext& group) -> faio::Task<void> {
   auto first = group.spawn_observed(fetch(1));
   auto second = group.spawn_observed(fetch(2));
   const auto a = co_await first;
   const auto b = co_await second;
-  // 按 task_outcome 处理 a、b
+  // 按 TaskOutcome 处理 a、b
 });
 ```
 
-body 退出时，组关闭接纳并等待全部子任务。返回值 `group_result<T>` 包含主体终态和子任务摘要：`body` 是主体终态，`children` 按最终接纳顺序保存状态和异常。
+body 退出时，`task_group` 自动关闭接纳并等待所有子任务收尾，返回 `group_result_t<T>`（包含主体终态 `body_` 与按接纳顺序记录的 `children_`）。默认错误策略为 `FAIL_FAST`（首次失败即向整组发停止请求），传入 `COLLECT_ALL` 则让其余子任务继续跑完。组上下文还提供 `close()`、`request_stop()` 与 `stop_token()`。
 
-默认策略是 `fail_fast`，第一次观察到错误时请求停止；改成 `collect_all` 后，其余子任务继续运行。`close()` 拒绝新任务，`request_stop()` 请求组内任务停止，`stop_token()` 取得这一组独立的停止令牌。
+使用 `ScopedJoinHandle` 时须注意：句柄仅在 body 的词法范围内有效，离开后再等待会抛 `std::logic_error`；直接丢弃句柄既不会停止对应子任务，也不会掩盖它的异常。
 
-句柄只在 body 的词法范围内有效。body 结束后再等待句柄会抛 `std::logic_error`。丢弃句柄不会停止任务，也不会掩盖异常。父任务的停止请求会传到组内子任务。
+### `scope` 与 `task_group` 的区别与选择
 
-### 其他组合器
+两者都保证在作用域退出前排空所有子任务，区别在于对子任务的控制粒度与失败策略：
 
-- `join_all_limited(limit, tasks)`：限制同时在途的任务数量，结果仍按输入下标返回 `std::vector<task_outcome<T>>`。`limit` 必须为正；默认 `fail_fast`，未启动的项记为 `stopped`。
-- `select_success(tasks...)`：跳过失败和停止，等第一个成功分支。全部失败时 `winner_index` 为空，`failures` 按输入顺序保留失败信息。
-- `race_in(group, tasks...)`：在已有任务组内竞速。胜者一到就返回，落选分支由组统一排空；落选分支后来的错误可以用 `loser_error(index)` 查询。
-- `complete_before(work, trigger)`：给工作进行中的阶段加截止时间。`trigger` 正常完成表示截止；返回值的状态包括 `value`、`work_error`、`trigger_error`、`deadline`、`stopped`。
-- `with_stream(factory, body)`：生产者按消费者的拉取节奏交付数据，容量为 1。消费者处理不过来时，生产者停在 `emit()`，不会无限堆积。
-- `for_each_concurrent(limit, reader_or_factory, operation)`：用固定窗口并发处理序列元素。进行中的 `next()` 也计入窗口，任一项失败会停止其余处理并排空。
-- `shared_task`：多个观察者共享一次加载结果。工作只启动一次，`shared_result::value()` 返回借用引用，引用不能越过 `shared_result` 的生命周期。
-- `serial_domain`：让多项操作跨挂起点互斥。域内任务不能等待同一域的其他工作，否则会自锁。
-- `on(anchor, task)`：把任务提交到另一个运行时执行。目标必须是已绑定的 `anchored_runtime`，来源和目标两侧的静态调度器类型要相同。
-- `with_stop_token(token, work)`：让子任务同时接受父任务令牌和外部令牌，任一来源停止都会向下传播。
-- `with_cleanup(body, cleanup)`：任务退出后执行异步清理，成功、失败、取消都会执行一次；两侧都失败时抛 `cleanup_error`。
+| 维度 | `scope` | `task_group` |
+| --- | --- | --- |
+| 子任务句柄 | `owner.spawn()` 不返回句柄，统一在退出时收尾 | `group.spawn_observed()` 返回 `ScopedJoinHandle`，可在 body 内逐个 `co_await` |
+| 失败策略 | 固定为失败即停止：任一子任务异常即请求其余子任务停止并排空 | 支持 `FAIL_FAST`（默认）与 `COLLECT_ALL`（允许其余子任务继续跑完） |
+| 接纳控制 | 随 body 结束自然停止接纳 | 支持显式 `close()` 提前拒绝新任务 |
+| 返回结果 | 透传 body 自身的返回值或异常 | 返回 `group_result_t<T>`，保留 body 终态与每个子任务的结局列表 |
 
-### 怎么选
+选型建议：只需要「把一批后台子任务放进作用域、离开时保证它们全部退出」时，用更轻量的 `scope`；如果需要在运行期间单独等待某个子任务的结果、区分各子任务的成功与失败，或切换为 `COLLECT_ALL` 策略，选择 `task_group`。
 
-需要全部结果，用 `join` 或 `join_all`。需要保留每项成功或失败，用 `join_settled` 系列。谁先结束就用谁，用 `select`。子任务的生命周期跟一段代码走，用 `scope`。任务在运行中不断加入，用 `task_group`。限制并发或施加背压，用 `join_all_limited`、`with_stream`、`for_each_concurrent`。
+## 流控、共享与执行域
 
-### 常见错误
+| 组合器 | 用途 | 关键语义 |
+| --- | --- | --- |
+| `with_stream(factory, body)` | 异步序列生产与消费 | 内部容量为 1，消费者跟不上时生产者阻塞在 `emit()`，提供背压 |
+| `for_each_concurrent(limit, ...)` | 固定窗口并发遍历异步序列 | 进行中的 `next()` 计入窗口；任一项失败会停止其余处理并排空 |
+| `SharedTask` | 多个观察者共享一次加载 | 工作只启动一次；`SharedResult::value()` 返回借用引用 |
+| `SerialDomain` | 跨多个 `co_await` 保持串行互斥 | 域内任务不可等待同一域里的其他任务，否则自锁 |
+| `on(anchor, task)` | 切换任务到另一运行时 | 目标须为已绑定的 `AnchoredRuntime`，两侧静态调度器类型一致 |
+| `with_stop_token(token, work)` | 叠加外部 `std::stop_token` | 子任务同时响应父任务与外部令牌的停止请求 |
+| `with_cleanup(body, cleanup)` | 无论成败或取消都执行异步清理 | 清理协程接收 `task_exit_t`；双方均失败时抛出 `CleanupError` |
 
-- 用 `join()` 期待一个分支失败就取消其他分支。它不会；需要停止语义时用 `task_group` 或显式 `request_stop()`。
-- 在 `select()` 返回后假设落选分支已经停止。组合会等它们退出，但停止是协作式的；忽略停止的分支会让组合一直等下去。
-- 把 `task_group` 的 `scoped_join_handle` 存到 body 之外。句柄只在 body 的词法范围内有效。
-- 为了保险无限提高并发上限。先确认下游容量，再用 `join_all_limited()` 或 `with_stream()` 施加背压。
-- 只调用 `request_stop()` 就返回，不等待任务收尾。这样无法保证资源已经释放。
-- 在 `serial_domain` 的任务里等待同一域的其他工作。域不会重入，等待会自锁。
+## 失败与取消语义对照
 
-并发组合的完整语义见[协程与并发](../api/tasks.md)。同步代码怎样接入协程，见[同步与异步桥接](bridging.md)。
+| 组合器 | 某分支失败/抛异常时 | 落选/其余分支如何处理 | 最终返回 |
+| --- | --- | --- | --- |
+| `join` / `join_all` | 不主动取消其余分支，等全部分支退出后重抛第一个异常 | 自然运行至结束 | `std::tuple` / `std::vector` |
+| `join_settled` / `join_all_settled` | 捕获各分支异常与取消状态，不对外重抛 | 自然运行至结束 | `TaskOutcome<T>` 集合 |
+| `select` | 首个进入终态的分支胜出（含异常） | 立即请求停止并排空，再返回或重抛胜者异常 | 胜者下标与值 |
+| `select_success` | 忽略单分支失败，继续等待其余分支 | 首个成功分支产生后停止并排空其余分支 | 首个成功结果（全失败时返回诊断列表） |
+| `task_group`（`FAIL_FAST`） | 任一分支失败立即向组内其余分支发停止请求 | 等待组内所有任务退出 | `group_result_t` |
 
-[上一章：faio::task\<T\>](task.md) · [下一章：同步与异步桥接 →](bridging.md)
+## 常见误区
+
+- **以为 `join()` 在某个分支失败时会自动取消其余分支**：它不会；需要快速失败语义应改用 `task_group` 的 `FAIL_FAST`，或显式调用 `request_stop()`。
+- **忽略 `select()` 中落选分支的取消响应**：组合器会等落选分支退出，如果落选分支不检查停止令牌、卡在不可取消的操作里，整个 `select()` 就会一直等下去。
+- **把 `task_group` 里的 `ScopedJoinHandle` 传出 body 保存**：句柄绑定了 body 的词法作用域，离开后再等待会抛 `std::logic_error`。
+- **不评估下游承受能力就盲目放开并发数**：先确认下游容量，再用 `join_all_limited()` 或 `with_stream()` 施加背压。
+- **在 `SerialDomain` 正在执行的任务里再次等待同一域的其他工作**：串行域不可重入，这样写会直接自锁。
+
+并发组合的完整接口与边界细则见[协程与并发](../api/tasks.md)。当多个协程确需保护共享可变状态或通过队列通信时，下一章来看[协程同步原语](sync.md)。
+
+[上一章：faio::Task\<T\>](task.md) · [下一章：协程同步原语 →](sync.md)

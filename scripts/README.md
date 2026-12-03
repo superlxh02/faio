@@ -1,84 +1,86 @@
 # 构建与验证脚本
 
-日常配置、编译和单元测试走根目录的 CMake 预设，不需要动这里的脚本。这些脚本处理另外几件事：准备不随仓库分发的依赖，生成发布源码包，以及在独立工程里验证安装后的 faio 能否被下游正常消费。
+日常配置、编译和单元测试直接使用根目录的 CMake 预设。`scripts/` 下的脚本用于独立下游消费验证、实验依赖准备、Windows 工具链引导与源码打包。
 
 ## 下游消费验证
 
-四个 `verify_*` 脚本都会新建临时下游工程，不复用仓库自己的构建缓存，临时目录留在 `target/verification/<tool>/`。它们检查的是安装包和源码消费路径，和日常预设构建分开跑。
+四个 `verify_*` 脚本都在 `target/verification/<tool>/` 下创建临时下游工程，不复用仓库构建缓存，用于验证源码和安装包的实际消费路径。
 
 ### verify_build_organization.py
 
-这是统一入口，按构建工具和后端调度下面三个脚本。每个组合是一个独立的 cell，某个 cell 失败不会中断其余 cell，全部跑完后再返回非零状态。
+统一调度脚本，按构建工具和后端组合运行下面三个验证脚本。每个组合作为独立 cell 执行，单个失败不中断其余组合，全部结束后汇总退出码。
 
 ```sh
 python3 scripts/verify_build_organization.py --backend kqueue
 python3 scripts/verify_build_organization.py --docker-image faio:dev --tool cmake --backend all --compiler /usr/bin/clang++
 ```
 
-`--tool` 可重复，取 `cmake`、`bazel`、`xmake`，默认三个都跑。`--backend` 取 `all`、`epoll`、`io_uring`、`kqueue`；默认的 `all` 在 Linux 上跑 epoll 和 io_uring 两个后端，在 macOS 上只跑 kqueue。在 Linux 容器里验证时传 `--docker-image`，镜像要自带所选工具、依赖和 registry 访问或缓存。io_uring 后端会加上 `seccomp=unconfined`，因为默认的 Docker seccomp 配置会拒绝 `io_uring_setup`。
+常用参数：
 
-工具链相关参数：`--compiler` 用于 CMake 和 xmake（在 Docker 中作用于容器内），`--bazel-cc` 指定 Bazel 本地工具链的 clang，`--bazel` 指定 Bazel 或 Bazelisk 可执行文件。`--xmake-offline` 打开 xmake 的私有网络模式。只想知道会执行哪些命令时加 `--dry-run`。
+- `--tool`：可重复指定 `cmake`、`bazel`、`xmake`，默认全部运行。
+- `--backend`：取 `all`、`epoll`、`io_uring`、`kqueue`；`all` 在 Linux 下跑 epoll 和 io_uring，在 macOS 下跑 kqueue。
+- `--docker-image`：在指定 Linux 容器内执行（需已包含所选工具与依赖）；测试 io_uring 时自动加 `seccomp=unconfined`。
+- `--compiler`：传给 CMake 和 xmake 的编译器路径；`--bazel-cc` 指定 Bazel 本地工具链的 clang；`--bazel` 指定 Bazel/Bazelisk 路径。
+- `--xmake-offline`：开启 xmake 离线模式；`--dry-run` 仅打印将执行的命令。
 
 ### verify_cmake_consumers.py
 
-分别构建并安装头文件包和模块包，把安装前缀搬到新位置，再用独立的下游工程消费。覆盖 quickstart、foundation、核心、TLS、进程以及 TLS 与进程组合，同时检查头文件包里没有混入模块接口、模块包里带有共享头。参数只有两个：
+分别构建并安装头文件包和模块包，移动安装前缀后用独立下游工程验证消费，覆盖 quickstart、foundation、核心、TLS、进程及 TLS+进程组合，并校验头文件包不含模块接口、模块包包含共享头。
 
 ```sh
 python3 scripts/verify_cmake_consumers.py --compiler clang++
 python3 scripts/verify_cmake_consumers.py --compiler clang++ --io-uring
 ```
 
-`--compiler` 传给 `CMAKE_CXX_COMPILER`。`--io-uring` 在 Linux 上把后端从默认的 epoll 换成 io_uring。
+`--compiler` 传给 `CMAKE_CXX_COMPILER`，`--io-uring` 在 Linux 下将后端切换为 io_uring（默认 epoll）。
 
 ### verify_bazel_consumers.py
 
-在独立的 Bzlmod 根工程里，通过 `local_path_override` 接入 faio 源码，验证头文件形式和模块形式的消费。组件矩阵覆盖核心、TLS、进程和两者组合；选择模块形式时还会检查增量构建，确认改导出的声明或改消费端编译单元时重建范围符合预期。
+在独立 Bzlmod 根工程中通过 `local_path_override` 引入 faio，验证头文件和模块两种消费形态，覆盖核心、TLS、进程及组合；模块形态还会检查修改导出声明或消费单元时的增量构建范围。
 
 ```sh
 python3 scripts/verify_bazel_consumers.py --form both --suite all --jobs 4
 ```
 
-`--form` 取 `headers`、`modules`、`both`，默认 `both`。`--suite` 取 `all`、`components`、`incremental`，默认 `all`；`incremental` 只能配合模块形式。`--io-uring` 取 `auto`、`on`、`off`，Linux 上默认 `off`，其他平台默认 `auto`。`--jobs` 默认 4，`--bazel` 默认 `bazel`。
+参数：`--form`（`headers`/`modules`/`both`，默认 `both`）、`--suite`（`all`/`components`/`incremental`，默认 `all`，`incremental` 仅用于模块）、`--io-uring`（`auto`/`on`/`off`，Linux 默认 `off`，其余默认 `auto`）、`--jobs`（默认 4）、`--bazel`（默认 `bazel`）。
 
 ### verify_xmake_consumers.py
 
-在隔离的 xmake 工程里验证从源码消费头文件形式和模块形式，覆盖核心、TLS、进程和组合场景；随后安装模块包、搬到新位置，再由另一个独立工程消费。
+在隔离的 xmake 工程中验证源码消费头文件与模块（覆盖核心、TLS、进程与组合），再安装模块包并移动前缀，由独立工程验证安装消费。
 
 ```sh
 python3 scripts/verify_xmake_consumers.py --compiler "$(command -v clang++)" --offline
 ```
 
-`--compiler` 必填，是 clang++ 的路径。`--io-uring` 选择 Linux 后端；`--offline` 把 xmake 切到私有网络模式，适合依赖已经缓存好的机器。
+`--compiler` 必填（`clang++` 路径）；`--io-uring` 切换 Linux 后端；`--offline` 启用 xmake 私有网络模式。
 
 ## 依赖引导与打包
 
-其余文件分成实验依赖、Windows 环境和源码打包三组：
-
 | 文件 | 用途 |
-|---|---|
-| `bootstrap_experimental_deps.py` | 准备日常构建的 stdexec checkout，或为独立实验副本获取、离线重建及校验外部对照源码 |
-| `experimental_dependencies.lock.json` | 锁定 stdexec、Asio standalone、Flare 与 Flare native fiber 的 Bazel 源码归档 |
+| --- | --- |
+| `bootstrap_experimental_deps.py` | 准备日常构建的 stdexec checkout，或为独立实验副本拉取、离线重建并校验对照源码 |
+| `experimental_dependencies.lock.json` | 锁定 stdexec、standalone Asio、Flare 与 Flare native fiber 的 Bazel 源码归档 |
 | `bootstrap_windows.ps1` | 下载并校验 Windows 依赖源码与 MinGW 工具链 |
 | `windows_environment.ps1` | 将 MSVC、Clang 或 MinGW 环境导入当前 PowerShell 进程 |
-| `windows-dependencies.json`、`windows-mingw-packages.json` | Windows 依赖和工具链软件包清单 |
-| `package_source.py` | 生成发布源码包、文件清单和 SHA256 摘要 |
+| `windows-dependencies.json`、`windows-mingw-packages.json` | Windows 依赖与工具链包清单 |
+| `package_source.py` | 生成发布源码包、文件清单与 SHA256 摘要 |
 
 ### 实验依赖
 
-不带参数时，脚本在 `../faio-deps/src/stdexec` 获取或校验 CMake 构建使用的 stdexec Git checkout；缓存位置可以用 `--dependency-root` 改。
+无参执行时在 `../faio-deps/src/stdexec` 拉取或校验 CMake 构建用的 stdexec checkout（可用 `--dependency-root` 修改路径）：
 
 ```sh
 python3 scripts/bootstrap_experimental_deps.py
 ```
 
-准备独立的实验副本时，指定实验根目录和可复制的共享归档缓存：
+准备独立实验副本与共享归档缓存：
 
 ```sh
 python3 scripts/bootstrap_experimental_deps.py --experiment-root "$FAIO_EXPERIMENT" \
   --archive-dir "$FAIO_ARCHIVES" --with-flare-bazel
 ```
 
-板端测试用 rsync 同步同一份已验证的 `third_party/` 源码、归档缓存、同版脚本及锁文件，以及在本机 Linux 构建好的可执行文件。板端只验证并运行已有产物：
+板端测试同步已校验的 `third_party/`、归档缓存、同版脚本与锁文件以及本机构建好的二进制后，仅执行离线校验：
 
 ```sh
 python3 "$FAIO_EXPERIMENT/scripts/bootstrap_experimental_deps.py" \
@@ -86,9 +88,11 @@ python3 "$FAIO_EXPERIMENT/scripts/bootstrap_experimental_deps.py" \
   --offline --verify-only --with-flare-bazel
 ```
 
-要从缓存重建本机实验副本，给上面的准备命令加 `--offline`。缓存缺失、归档摘要不符或已有源码被改动都会报错。源码分别放在 `third_party/stdexec`、`third_party/asio-standalone` 和 `third_party/flare`。`third_party/manifest.json` 记录仓库、归档 URL、tag、commit、SHA256、源码树摘要和入口头文件。Flare 的固定提交没有上游标签，因此 `tag` 记为 `null`。
+加 `--offline` 可从缓存离线重建本机实验副本；缓存缺失、摘要不符或源码被修改均报错。源码分别位于 `third_party/stdexec`、`third_party/asio-standalone` 和 `third_party/flare`，`third_party/manifest.json` 记录各仓库的 URL、tag、commit、SHA256、源码树摘要及入口头文件（Flare 固定提交无上游标签，`tag` 为 `null`）。
 
-Asio 对照使用 standalone 头文件，例如 `#include <asio/awaitable.hpp>` 和 `asio::co_spawn`，构建参数为 `-DASIO_STANDALONE -I"$FAIO_EXPERIMENT/third_party/asio-standalone/include"`。stdexec 对照把 `third_party/stdexec/include` 作为头文件根目录；faio 的 `FAIO_STDEXEC_SOURCE_DIR` 仍然接收前述 Git checkout 或锁定的 vcpkg 包。Flare 对照先把锁定源码复制到独立工作区，保留一份可复核的 `third_party/`，再把原生 fiber 适配器加入工作区。Bazel 使用 7.5.0，并通过 `--noenable_bzlmod --repository_disable_download --distdir="$FAIO_ARCHIVES"` 把依赖限制在锁定的源码归档内。这个 distdir 覆盖 Flare native fiber 对照和探针的构建依赖，操作系统工具链与 Bazel 可执行文件由执行环境提供。
+- Asio 对照使用 standalone 头文件（`-DASIO_STANDALONE -I"$FAIO_EXPERIMENT/third_party/asio-standalone/include"`）。
+- stdexec 对照以 `third_party/stdexec/include` 为头文件根目录；faio 的 `FAIO_STDEXEC_SOURCE_DIR` 仍接受 Git checkout 或锁定的 vcpkg 包。
+- Flare 对照将锁定源码复制到独立工作区并保留原始 `third_party/` 以便复核，使用 Bazel 7.5.0 配合 `--noenable_bzlmod --repository_disable_download --distdir="$FAIO_ARCHIVES"` 离线构建。
 
 ### 源码包
 
@@ -96,8 +100,8 @@ Asio 对照使用 standalone 头文件，例如 `#include <asio/awaitable.hpp>` 
 python3 scripts/package_source.py --output target/faio-source.tar.gz
 ```
 
-生成的归档包含代码、示例、基准、单元测试和用户文档；开发过程资料、本地缓存和构建产物不会打进去。
+归档包含源码、示例、基准、单元测试与用户文档，排除开发过程资料、本地缓存和构建产物。
 
 ### Windows
 
-`bootstrap_windows.ps1` 负责下载并校验 Windows 依赖源码和 MinGW 工具链，`windows_environment.ps1` 把 MSVC、Clang 或 MinGW 的环境变量导入当前 PowerShell 进程。依赖版本和工具链软件包分别记在 `windows-dependencies.json` 与 `windows-mingw-packages.json`。
+`bootstrap_windows.ps1` 按 `windows-dependencies.json` 与 `windows-mingw-packages.json` 下载并校验依赖及 MinGW 工具链，`windows_environment.ps1` 将 MSVC、Clang 或 MinGW 环境导入当前 PowerShell 会话。

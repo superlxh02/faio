@@ -1,8 +1,8 @@
 # 快速开始
 
-这一章从零构建 faio，并运行第一个程序 `examples/quickstart.cpp`：它组合一个任务，等待 10 毫秒后输出 `Hello, world!`。
+本章步骤覆盖环境准备、仓库编译、运行 `examples/quickstart.cpp` 示例，以及将 faio 集成到已有项目。CMake、Bazel、xmake 三套工具链共用同一份 `include/faio/` 源码，任选其一即可。
 
-先克隆源码，后面的命令都在仓库根目录执行：
+克隆仓库并在仓库根目录执行后续命令：
 
 ```sh
 git clone https://github.com/superlxh02/faio.git
@@ -11,7 +11,7 @@ cd faio
 
 ## 编译器要求
 
-主线使用 C++23、CMake 3.20+ 和 Ninja。编译器要支持协程、`std::expected`、`std::format` 和显式对象参数，兼顾这几项的最低版本如下：
+faio 主线基于 C++23（使用协程、`std::expected`、`std::format` 与显式对象参数 `deducing this`）。CMake 构建需要 CMake 3.20+ 和 Ninja；Bazel 需要 9.2.0；xmake 需要 3.0.1+。编译器最低版本如下：
 
 | 编译器 | 最低版本 |
 | --- | --- |
@@ -19,13 +19,11 @@ cd faio
 | Clang | 20 |
 | MSVC | 19.43（Visual Studio 2022 17.13） |
 
-CMake、Bazel 和 xmake 使用同一套编译器要求；Bazel 9.2.0 和 xmake 3.0.1+ 的版本要求见各自章节。
-
 ## CMake 构建
 
-### 依赖
+### 1. 安装依赖
 
-CMake 通过 `find_package` 从系统包或 vcpkg 查找依赖。
+CMake 通过 `find_package` 查找依赖：Linux 使用发行版包管理器，macOS 与 Windows 使用 vcpkg。如不希望在宿主机配置依赖，可直接使用 [Docker 构建说明](../docker/README.md) 提供的 Linux 镜像。
 
 **Linux**
 
@@ -41,33 +39,27 @@ Red Hat / Fedora：
 sudo dnf install -y spdlog-devel liburing-devel gtest-devel asio-devel gperftools-devel openssl-devel
 ```
 
-**macOS**
+> 默认配置会启用 TLS，要求 **OpenSSL 3.5+**。若系统源版本低于 3.5，请自行升级或改用 vcpkg 安装。
 
-推荐用 vcpkg。在仓库根目录执行（`VCPKG_ROOT` 指向本机 vcpkg）：
+**macOS**（在仓库根目录执行，需先设置 `VCPKG_ROOT`）：
 
 ```sh
 "$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-feature=protocols
 ```
 
-Apple Silicon 用 `arm64-osx`，Intel 用 `x64-osx`。
+Intel 芯片将 `arm64-osx` 替换为 `x64-osx`。
 
-**Windows**
-
-同样用 vcpkg。在仓库根目录的 PowerShell 中执行：
+**Windows**（在仓库根目录 PowerShell 中执行，需先设置 `VCPKG_ROOT`）：
 
 ```powershell
 & "$env:VCPKG_ROOT\vcpkg.exe" install --triplet x64-windows --x-feature=protocols
 ```
 
-MinGW 使用 `x64-mingw-static` 或 `x64-mingw-dynamic`，并让后面的 `VCPKG_TARGET_TRIPLET` 与之一致。
+MinGW 工具链将 triplet 替换为 `x64-mingw-static` 或 `x64-mingw-dynamic`，并在后续配置中保持 `VCPKG_TARGET_TRIPLET` 一致。
 
-TLS 组件要求 OpenSSL 3.5 及以上。下面的构建默认启用 TLS，所以 vcpkg 安装要带 `--x-feature=protocols`；走系统包时请确认 OpenSSL 版本，不足 3.5 时自行安装或用 vcpkg。
+### 2. 配置与编译
 
-不想在本机装依赖，也可以按 [Docker 构建说明](../docker/README.md)使用现成的 Linux 镜像。
-
-### 构建和编译
-
-使用仓库已有的 CMake 预设配置并编译全部常规目标：库、示例和基准。测试关闭；实验层由 `main` 预设关闭。faio 模块支持需要 CMake 3.28+ 和模块工具链，单独放在后面的章节；需要连模块一起编时，去掉 `-DFAIO_BUILD_MODULES=OFF`。
+以下命令使用仓库预设配置并编译库、示例与基准程序（首次上手关闭单元测试与 C++20 模块）：
 
 **Linux**
 
@@ -77,8 +69,6 @@ cmake --preset linux-main-release \
   -DFAIO_BUILD_MODULES=OFF -DFAIO_BUILD_TESTS=OFF
 cmake --build --preset linux-main-release
 ```
-
-`linux-main-*` 预设默认指向开发镜像里的 `clang-23`/`clang++-23`；上面的 `-DCMAKE_*_COMPILER` 把它换成 PATH 中的 `clang`/`clang++`，也可以改成你安装的版本。TLS、进程、io_uring 和基准保持开启，依赖分别来自 OpenSSL、liburing 和 tcmalloc。发行版自带的 OpenSSL 低于 3.5 时 `find_package(OpenSSL 3.5)` 会失败，需要改用 vcpkg 安装 `--x-feature=protocols` 并加上面 macOS 那样的工具链参数，或自行安装 3.5+。
 
 **macOS**
 
@@ -91,40 +81,47 @@ cmake --preset mac-main-release \
 cmake --build --preset mac-main-release
 ```
 
-Intel Mac 把 `arm64-osx` 换成 `x64-osx`。`mac-main-*` 预设已经设置 `FAIO_USE_WORKSPACE_DEPS=OFF`，vcpkg 工具链会按 `vcpkg.json` 查找 spdlog 和 OpenSSL；TLS、进程和基准保持开启。
+Intel Mac 将 `arm64-osx` 替换为 `x64-osx`。
 
-**Windows**
-
-在 Visual Studio 开发者 PowerShell 中运行：
+**Windows**（Visual Studio 开发者 PowerShell）
 
 ```powershell
 cmake --preset windows-msvc-main-release `
-  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
+  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts/buildsystems/vcpkg.cmake" `
   -DVCPKG_TARGET_TRIPLET=x64-windows `
   -DFAIO_USE_WORKSPACE_DEPS=OFF `
   -DFAIO_BUILD_MODULES=OFF -DFAIO_BUILD_TESTS=OFF
 cmake --build --preset windows-msvc-main-release
 ```
 
-clang-cl 和 MinGW 分别换成 `windows-clang-main-release`、`windows-mingw-main-release`。clang-cl 继续用 `x64-windows`；MinGW 用 `x64-mingw-static` 或 `x64-mingw-dynamic`。`windows-*` 预设默认从 `../faio-deps` 取依赖，上面的 `FAIO_USE_WORKSPACE_DEPS=OFF` 改为使用 vcpkg；MinGW 预设的编译器路径也指向 `../faio-deps`，本机没有这棵目录时，同时用 `-DCMAKE_C_COMPILER`、`-DCMAKE_CXX_COMPILER` 指向自己的 `gcc.exe`、`g++.exe`。TLS 和进程保持开启，OpenSSL 由 vcpkg 的 `protocols` 特性提供。
+使用 clang-cl 或 MinGW 时，将预设名分别替换为 `windows-clang-main-release`（triplet 为 `x64-windows`）或 `windows-mingw-main-release`（triplet 为 `x64-mingw-static` / `x64-mingw-dynamic`）。MinGW 预设默认从 `../faio-deps` 查找编译器，本机无该目录时需额外传入 `-DCMAKE_C_COMPILER` 和 `-DCMAKE_CXX_COMPILER`。
 
-#### CMake 预设
+**常用 CMake 配置项说明**
 
-`CMakePresets.json` 里的 configure、build、test 三组预设同名，按 `<平台>-<特性>-<构建类型>` 命名，二进制目录统一是 `target/cmake-build-<preset>/`。
-
-| 平台 | 主线预设 | 全特性预设 |
+| 配置项 | 说明 | 默认/预设行为 |
 | --- | --- | --- |
-| Linux | `linux-main-release/debug` | `linux-all-release/debug` |
-| macOS | `mac-main-release/debug` | `mac-all-release/debug` |
-| Windows clang-cl | `windows-clang-main-release/debug` | `windows-clang-all-release/debug` |
-| Windows MinGW | `windows-mingw-main-release/debug` | `windows-mingw-all-release/debug` |
-| Windows MSVC | `windows-msvc-main-release/debug` | `windows-msvc-all-release/debug` |
+| `FAIO_BUILD_MODULES` | 是否构建 C++20 模块目标 | Linux/macOS `main` 预设默认 `ON`，Windows 默认 `OFF`；首次纯头文件构建设为 `OFF` |
+| `FAIO_BUILD_TESTS` | 是否编译单元测试（需 GoogleTest） | 首次上手设为 `OFF` |
+| `FAIO_USE_WORKSPACE_DEPS` | 是否从 `../faio-deps` 读取依赖 | Windows 预设默认 `ON`（用 vcpkg 需设为 `OFF`），macOS 预设默认 `OFF` |
+| `FAIO_ENABLE_TLS` | 是否启用 TLS（需 OpenSSL 3.5+） | `main` 预设默认启用 |
+| `FAIO_ENABLE_PROCESS` | 是否启用异步进程组件 | `main` 预设默认启用 |
+| `CMAKE_C_COMPILER` / `CMAKE_CXX_COMPILER` | 覆盖预设编译器 | `linux-main-*` 默认指向 `clang-23` / `clang++-23`，可覆盖为本机 `clang` / `clang++` |
 
-表中写成 `release/debug` 的条目代表两个独立预设，例如 `linux-main-release` 和 `linux-main-debug`。`main` 只开稳定特性；`all` 额外打开实验层，当前要求 **Linux + GCC 16.1.x + libstdc++ 16 + C++26**，macOS 和 Windows 请使用 `main`。
+#### CMake 预设一览
 
-Linux 和 macOS 的 `*-main-*` 预设继承隐藏预设 `modules`，即 `FAIO_BUILD_MODULES=ON`；Windows 的 main 预设不打开模块。上面的全量构建用 `-DFAIO_BUILD_MODULES=OFF` 保持头文件形态；需要 faio 模块支持时保持开启，并按后面的模块章节准备工具链。
+`CMakePresets.json` 的 configure、build、test 预设共用 `<平台>-<特性>-<构建类型>` 命名，产物输出至 `target/cmake-build-<preset>/`：
 
-configure、build、test 分别这样用：
+| 平台 | 主线预设（稳定特性） | 全特性预设（含实验层） |
+| --- | --- | --- |
+| Linux | `linux-main-release` / `linux-main-debug` | `linux-all-release` / `linux-all-debug` |
+| macOS | `mac-main-release` / `mac-main-debug` | `mac-all-release` / `mac-all-debug` |
+| Windows clang-cl | `windows-clang-main-release` / `debug` | `windows-clang-all-release` / `debug` |
+| Windows MinGW | `windows-mingw-main-release` / `debug` | `windows-mingw-all-release` / `debug` |
+| Windows MSVC | `windows-msvc-main-release` / `debug` | `windows-msvc-all-release` / `debug` |
+
+> `all` 预设额外开启实验层，目前要求 **Linux + GCC 16.1.x + libstdc++ 16 + C++26**。macOS 与 Windows 日常开发使用 `main` 预设。
+
+日常开发配置、编译与测试三步命令（以 Linux Debug 为例）：
 
 ```sh
 cmake --preset linux-main-debug
@@ -132,9 +129,9 @@ cmake --build --preset linux-main-debug -j4
 ctest --preset linux-main-debug
 ```
 
-跑测试需要 GoogleTest，Debug 构建把 `release` 换成 `debug`。构建矩阵和外部消费验证脚本见 [scripts/README.md](../scripts/README.md)。
+完整构建矩阵见 [scripts/README.md](../scripts/README.md)。
 
-### 运行
+### 3. 运行示例
 
 Linux：
 
@@ -142,37 +139,33 @@ Linux：
 ./target/cmake-build-linux-main-release/examples/quickstart
 ```
 
-macOS 把 `linux` 换成 `mac`。Windows：
+macOS 将路径中的 `linux` 替换为 `mac`。Windows：
 
 ```powershell
 .\target\cmake-build-windows-msvc-main-release\examples\quickstart.exe
 ```
 
-三种构建方式均通过日志接口输出以下消息正文：
+终端直接输出如下内容：
 
 ```text
 Hello, world!
 ```
 
-完整输出带有[默认日志格式](api/errors.md#日志)定义的前缀。程序正常退出。
-
 ## Bazel 构建
 
-### 依赖
+### 1. 依赖说明
 
-Bazel 通过 `MODULE.bazel` 声明依赖：大部分来自 BCR（Bazel Central Registry），实验和基准依赖用 `http_archive`。首次构建自动下载，不需要预装 spdlog、gtest 或 vcpkg，也不需要 xrepo 这类外部包管理器。版本锁在 `MODULE.bazel`；查看依赖图：
+依赖通过 `MODULE.bazel`（BCR 与 `http_archive`）在首次构建时自动拉取，无需提前安装 spdlog、GoogleTest、vcpkg 或 xrepo。查看锁定依赖图：
 
 ```sh
 bazel mod graph
 ```
 
-### 构建和编译
+### 2. 配置与编译
 
-使用仓库锁定的 Bazel 9.2.0，版本写在 `.bazelversion`，Bazelisk 会自动选择。
+仓库在 `.bazelversion` 中锁定了 Bazel 9.2.0（建议通过 Bazelisk 自动切换）。
 
-macOS：
-
-Bazel 9 目前会被 Homebrew LLVM 23 的 SDK 依赖检查拦住（`SDKSettings.json` 被当成绝对路径头文件），改用 LLVM 22：
+**macOS**（需使用 LLVM 22；Homebrew LLVM 23 的 `SDKSettings.json` 会触发 Bazel 9 头文件检查报错）：
 
 ```sh
 export PATH="$(brew --prefix llvm@22)/bin:$PATH"
@@ -181,7 +174,7 @@ bazel build --config=faio_headers --config=faio_tls --config=faio_process \
   -- //... //benchmark:all -//tests/...
 ```
 
-Linux：
+**Linux**
 
 ```sh
 export CC="$(command -v clang)"
@@ -189,44 +182,50 @@ bazel build --config=faio_headers --config=faio_tls --config=faio_process \
   -- //... //benchmark:all -//tests/...
 ```
 
-`--config=faio_headers` 选择纯头文件库和 C++23，`--config=faio_tls`、`--config=faio_process` 打开 TLS 和进程。这里不传 `--config=faio_epoll`：Linux 默认使用 io_uring，macOS 自动退回 kqueue。`//...` 编译全部常规目标和示例，`-//tests/...` 跳过测试，`//benchmark:all` 把标记为 `manual` 的基准也纳入。faio 模块目标在没有模块配置时不兼容，会被自动跳过；需要模块时用后面的 `--config=faio_modules`。Windows 上用 Bazel 需要自行准备 clang-cl 工具链，本章的 Windows 快速开始走 CMake。
+**常用 Bazel 配置项说明**
 
-### 运行
+| 配置开关 | 作用 |
+| --- | --- |
+| `--config=faio_headers` | 启用纯头文件模式与 C++23 |
+| `--config=faio_tls` | 启用 TLS 支持 |
+| `--config=faio_process` | 启用异步进程支持 |
+| `--config=faio_epoll` | Linux 下切换为 epoll 后端（不传时默认 io_uring；macOS 自动用 kqueue） |
+| `--config=faio_modules` | 启用 C++20 模块目标（未传时自动跳过模块目标） |
+
+目标范围中，`//...` 覆盖库与示例，`//benchmark:all` 包含基准程序，`-//tests/...` 跳过单元测试。Windows 下需自行配置 clang-cl 工具链，建议优先使用 CMake。
+
+### 3. 运行示例
 
 ```sh
 bazel run --config=faio_headers --config=faio_tls --config=faio_process //examples:quickstart
 ```
 
-macOS 沿用上面 LLVM 22 的 `PATH` 和 `CC`；Linux 先执行 `export CC="$(command -v clang)"`。输出同上。
+macOS 与 Linux 需按上一步预先设置 `PATH` 和 `CC`。
 
 ## XMake 构建
 
-### 依赖
+### 1. 安装依赖
+
+需要 xmake 3.0.1+。可选择系统包、vcpkg 或 xrepo：
 
 | 平台 | 安装方式 |
 | --- | --- |
 | Linux | Debian/Ubuntu：`sudo apt install -y libspdlog-dev liburing-dev libssl-dev libgoogle-perftools-dev`；Red Hat/Fedora：`sudo dnf install -y spdlog-devel liburing-devel openssl-devel gperftools-devel` |
-| macOS | 推荐 vcpkg：`"$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-feature=protocols`；只用 spdlog 时可 `brew install spdlog` |
+| macOS | 推荐 vcpkg：`"$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-feature=protocols`；仅需 spdlog 时可执行 `brew install spdlog` |
 | Windows | `& "$env:VCPKG_ROOT\vcpkg.exe" install --triplet x64-windows --x-feature=protocols` |
 
-TLS 需要 OpenSSL 3.5 及以上；发行版版本不足时用 vcpkg 或自行安装 3.5+。
-
-macOS 用 vcpkg 时，构建前按下面的命令设置 `PKG_CONFIG_PATH`。
-
-xrepo 是 xmake 的包管理器；也可以直接用 xrepo 提供 spdlog 和 OpenSSL：
+若使用 xrepo 管理全部依赖，先拉取并进入环境 shell：
 
 ```sh
 xrepo install spdlog openssl
 xrepo env -b "spdlog,openssl" bash
 ```
 
-在打开的 shell 里执行下面的 xmake 命令。Windows 上 xmake 的 `vcpkg::` provider 会读取 `VCPKG_ROOT`；macOS 用 vcpkg 时通过 `PKG_CONFIG_PATH` 找到包（见下面的构建命令）。
+TLS 同样要求 OpenSSL 3.5+；系统软件源版本不足时改用 vcpkg 或 xrepo。
 
-### 构建和编译
+### 2. 配置与编译
 
-使用 xmake 3.0.1 或更新版本。
-
-macOS / Linux：
+**macOS / Linux**
 
 ```sh
 xmake f -c -y -m release --toolchain=clang \
@@ -236,15 +235,14 @@ xmake f -c -y -m release --toolchain=clang \
 xmake build
 ```
 
-macOS 上先执行 `export PATH="$(brew --prefix llvm)/bin:$PATH"`。用 vcpkg 安装依赖时，再把 pkg-config 路径指到 vcpkg：
+macOS 使用前需将 Homebrew LLVM 加入 `PATH`；若依赖通过 vcpkg 安装，还需配置 `PKG_CONFIG_PATH`（Intel Mac 将 `arm64-osx` 改为 `x64-osx`）：
 
 ```sh
+export PATH="$(brew --prefix llvm)/bin:$PATH"
 export PKG_CONFIG_PATH="$VCPKG_ROOT/installed/arm64-osx/lib/pkgconfig:$PKG_CONFIG_PATH"
 ```
 
-Linux 用发行版包时不需要这一步，Intel Mac 把 `arm64-osx` 换成 `x64-osx`。
-
-Windows（PowerShell）：
+**Windows**（PowerShell，需已设置 `VCPKG_ROOT` 并完成 vcpkg 安装）：
 
 ```powershell
 xmake f -c -y -m release --toolchain=msvc `
@@ -253,37 +251,56 @@ xmake f -c -y -m release --toolchain=msvc `
 xmake build
 ```
 
-`xmake build` 不指定目标时，会编译全部已启用的目标：头文件库、示例和基准。测试和 faio 模块支持关闭，实验层保持默认关闭；Linux 的 io_uring 按 auto 打开，macOS 自动关闭。
+**常用 xmake 配置项说明**
 
-xmake 的 `vcpkg::` provider 会读取 `VCPKG_ROOT`，先确认本机已设置该变量并完成上面的 vcpkg 安装。
+| 配置项 | 作用 |
+| --- | --- |
+| `--faio_tls=y/n` | 启用或关闭 TLS |
+| `--faio_process=y/n` | 启用或关闭异步进程 |
+| `--faio_benchmarks=y/n` | 是否编译基准测试 |
+| `--faio_modules=y/n` | 是否编译 C++20 模块目标 |
+| `--faio_tests=y/n` | 是否编译单元测试 |
+| `--faio_io_uring=y/n/auto` | 控制 io_uring（默认 `auto`，Linux 自动探测，macOS 关闭） |
 
-### 运行
+### 3. 运行示例
 
 ```sh
 xmake run quickstart_header
 ```
 
-输出同上。
+## 集成到你的项目
 
-## 示例程序
+faio 提供**头文件**和 **C++20 模块**两种集成方式，同一个最终程序二选一即可。
 
-示例通过 `<faio/faio.hpp>` 拿到全部公开接口。其他常用入口见 [API 介绍](api/index.md#包含哪个头文件)。
+### 头文件方式（CMake）
 
-```cpp
-{{#include ../examples/quickstart.cpp}}
+将仓库放到 `third_party/faio`，在工程的 `CMakeLists.txt` 中引入并链接 `faio::faio`（按需追加 `faio::tls` 或 `faio::process`）：
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(my_app LANGUAGES CXX)
+
+set(FAIO_BUILD_MODULES OFF CACHE BOOL "" FORCE)
+set(FAIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/faio)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE faio::faio)
+# 如启用了 TLS 或异步进程，按需追加：
+# target_link_libraries(my_app PRIVATE faio::tls faio::process)
 ```
 
-`task<void>` 定义一个惰性协程；`run()` 用 `co_await faio::join(hello())` 组合并等待这个任务，`main` 再用 `block_on()` 驱动整个任务直到完成。
+源码中通过 `#include <faio/faio.hpp>` 引入全部已启用的公开接口，或按需包含细分头文件（清单见 [API 介绍](api/index.md#包含哪个头文件)）。
 
 ## faio 模块支持
 
-faio 模块支持通过 `import faio;` 提供稳定接口，并导出构建时启用的 TLS 与异步进程接口。也可以按功能独立导入 `faio.coroutine`、`faio.io`、`faio.net` 等模块，导入 `faio.coroutine` 或依赖它的模块时，无需额外包含 `<coroutine>`。`include/faio/` 是头文件版和模块版共用的实现，每个最终程序选择一种消费方式。
+除头文件外，faio 支持通过 C++20 模块方式导入：`import faio;` 导入核心接口与已启用的 TLS/进程扩展，或按需导入 `faio.coroutine`、`faio.io`、`faio.net` 等子模块。
 
-模块构建要求 CMake 3.28+、Ninja 1.11+ 和支持 C++23 模块的 Clang；还需要同发行版的 `clang-scan-deps`。macOS 使用 Homebrew LLVM，Apple Clang 不能扫描模块。GCC 的限制见[已知限制](../cxx-module/README.md#已知限制)。
+模块构建要求 **CMake 3.28+**、**Ninja 1.11+** 以及支持 C++20 模块与 C++23 标准的编译器。使用 Clang 时，`clang++` 与 `clang-scan-deps` 必须来自同一份 LLVM 安装；macOS 需使用 Homebrew LLVM（Apple Clang 无法完成模块扫描）。GCC 环境见 [模块接入说明](../cxx-module/README.md#接入项目)。
 
 ### 源码集成
 
-在仓库根目录构建独立模块示例：
+想先快速验证本机模块工具链是否就绪，可以在仓库根目录直接编译独立的模块示例：
 
 ```sh
 cmake -S examples/module -B target/cmake-build-module-example -G Ninja \
@@ -292,7 +309,7 @@ cmake --build target/cmake-build-module-example
 ./target/cmake-build-module-example/quickstart_module
 ```
 
-在自己的 CMake 工程里，把整个 faio 源码放到 `third_party/faio`，然后加入模块目录并链接 `faio::module`：
+接入自己的 CMake 工程时，把 faio 仓库放到 `third_party/faio`，引入 `cxx-module` 子目录并链接 `faio::module`：
 
 ```cmake
 cmake_minimum_required(VERSION 3.28)
@@ -306,11 +323,11 @@ set_target_properties(my_app PROPERTIES
     CXX_EXTENSIONS OFF)
 ```
 
-`main.cpp` 里直接写 `import faio;`。构建时启用 TLS 或进程后，链接目标和导入语句保持不变。
+随后在 `main.cpp` 中直接写 `import faio;`。即便后续开启了 TLS 或异步进程，链接目标和导入语句也不需要改动。
 
 ### 安装包接入
 
-默认只安装核心模块；需要 TLS 或进程组件时，在配置命令中加 `-DFAIO_ENABLE_TLS=ON` 或 `-DFAIO_ENABLE_PROCESS=ON`（TLS 还要求 OpenSSL 3.5+）。没有启用的组件不会出现在安装包中。
+默认安装只包含核心模块；如果需要 TLS 或异步进程，在配置时加上 `-DFAIO_ENABLE_TLS=ON` 或 `-DFAIO_ENABLE_PROCESS=ON`（TLS 同样需要 OpenSSL 3.5+），未启用的组件不会被打进安装包。
 
 先构建并安装模块包：
 
@@ -322,7 +339,7 @@ cmake --build target/cmake-build-module-provider
 cmake --install target/cmake-build-module-provider --prefix "$PWD/target/faio-module-prefix"
 ```
 
-消费方用 `find_package(faioModules CONFIG REQUIRED)`，把 `CMAKE_PREFIX_PATH` 指向上面的安装前缀，链接目标仍是 `faio::module`：
+消费工程通过 `find_package(faioModules CONFIG REQUIRED)` 查找安装包，配置时把 `CMAKE_PREFIX_PATH` 指向上面的安装前缀，链接目标保持为 `faio::module`：
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
@@ -336,18 +353,20 @@ target_link_libraries(my_app PRIVATE faio::module)
 set_target_properties(my_app PROPERTIES CXX_SCAN_FOR_MODULES ON CXX_EXTENSIONS OFF)
 ```
 
-启用了 TLS 和进程组件的安装包会自动传递相应依赖，消费方继续链接 `faio::module`。需要要求安装包必须包含这两个功能时，使用 `find_package(faioModules CONFIG REQUIRED COMPONENTS tls process)`。消费方必须使用兼容的编译器、标准库和构建配置；安装包会带上接口源码，由下游工具链重建 BMI。
+启用了 TLS 或进程的安装包会自动传递对应的第三方依赖。如果希望在配置阶段强制检查安装包里确实包含这两个组件，可以写成 `find_package(faioModules CONFIG REQUIRED COMPONENTS tls process)`。由于模块安装包分发的是接口源码并由下游重建 BMI，消费端需要与提供方使用兼容的编译器、标准库和构建配置。
 
 ### Bazel 和 xmake
 
-Bazel 用模块配置构建同一示例：
+在仓库内直接运行模块示例同样很简洁。
+
+Bazel：
 
 ```sh
 export CC="$(command -v clang)"
 bazel run --config=faio_modules //examples:quickstart_module
 ```
 
-xmake 选择支持 C++ 模块的 Clang：
+xmake（指定支持 C++ 模块的 Clang）：
 
 ```sh
 xmake f -c -y -m release --toolchain=clang \
@@ -358,7 +377,7 @@ xmake run quickstart_module
 
 #### Bazel 下游项目
 
-应用通过 Bzlmod 接入时，依赖仓库要保留根目录的 `MODULE.bazel`、`BUILD.bazel`、`REPO.bazel`、`tools/experimental_compiler.cpp`、`bazel/std_module.bzl`，以及 `include/` 和 `cxx-module/`。在应用的 `MODULE.bazel` 里声明本地源码依赖和工具链配置扩展：
+如果下游项目通过 Bzlmod 接入本地源码，依赖目录中的 faio 需要保留根目录的 `MODULE.bazel`、`BUILD.bazel`、`REPO.bazel`、`tools/experimental_compiler.cpp`、`bazel/std_module.bzl`，以及 `include/` 和 `cxx-module/`。在下游项目的 `MODULE.bazel` 中声明依赖与工具链扩展：
 
 ```python
 module(name = "my_app")
@@ -370,7 +389,7 @@ cc = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
 use_repo(cc, "local_config_cc_toolchains")
 ```
 
-应用的 `BUILD.bazel` 声明模块依赖：
+下游 `BUILD.bazel` 直接依赖 `@faio//cxx-module:faio`：
 
 ```python
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -382,7 +401,7 @@ cc_binary(
 )
 ```
 
-应用根目录的 `.bazelrc` 配置扫描与编译，`CC` 仍指向选定的 Clang：
+在下游项目根目录的 `.bazelrc` 中配置模块扫描与编译参数，`CC` 指向选定的 Clang：
 
 ```text
 startup --output_user_root=target/bazel/state
@@ -399,25 +418,25 @@ build:faio_modules --cxxopt=-Xclang=-fmodule-file-home-is-cwd
 build:faio_modules --cxxopt=-Xclang=-fmodules-embed-all-files
 ```
 
-然后在应用根目录执行 `bazel run --config=faio_modules //:my_app`。Linux 上用 `--@faio//:io_uring=off` 选择 epoll；需要 TLS 或进程时，分别加 `--@faio//:tls=true`、`--@faio//:process=true`，依赖仍是 `@faio//cxx-module:faio`。
+配置好后即可执行 `bazel run --config=faio_modules //:my_app`。Linux 下若要使用 epoll，追加 `--@faio//:io_uring=off`；启用 TLS 或进程时追加 `--@faio//:tls=true`、`--@faio//:process=true`，依赖目标仍为 `@faio//cxx-module:faio`。
 
 #### xmake 下游项目
 
-需要 xmake 3.0.1 或更新版本，以及能通过 pkg-config 找到的 spdlog。macOS 先选择 Homebrew LLVM：
+需要 xmake 3.0.1 及以上版本，以及能通过 pkg-config 找到的 spdlog。macOS 先选定 Homebrew LLVM：
 
 ```sh
 faio_cxx="$(brew --prefix llvm)/bin/clang++"
 export PATH="$(dirname "$faio_cxx"):$PATH"
 ```
 
-在 faio 的 Fedora 开发容器里改用系统 Clang 和标准库：
+在 faio 的 Fedora 开发容器中改用系统自带的 Clang 与标准库：
 
 ```sh
 faio_cxx=/usr/sbin/clang++
 export LD_LIBRARY_PATH="/usr/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```
 
-在 faio 仓库根目录单独构建模块库：
+先在 faio 仓库根目录单独构建模块库：
 
 ```sh
 export XMAKE_CONFIGDIR="$PWD/target/xmake/config-module"
@@ -426,7 +445,7 @@ xmake f -P cxx-module -c -y -m release -o target/xmake/cxx-module --toolchain=cl
 xmake build -P cxx-module faio_module
 ```
 
-应用从源码消费时，把 faio 放在 `third_party/faio/`，模块入口会加载仓库的 `tools/xmake/common.lua`。应用的 `xmake.lua` 这样写：
+下游应用从源码消费时，将 faio 放在 `third_party/faio/`（模块入口会自动加载仓库的 `tools/xmake/common.lua`），应用的 `xmake.lua` 写法如下：
 
 ```lua
 set_project("my_app")
@@ -441,7 +460,7 @@ target("my_app")
     add_deps("faio_module")
 ```
 
-在应用根目录配置并运行，编译器沿用上面选定的路径：
+然后在应用根目录配置并运行：
 
 ```sh
 export XMAKE_CONFIGDIR="$PWD/target/xmake/config-app"
@@ -451,10 +470,10 @@ xmake build -P . my_app
 xmake run -P . my_app
 ```
 
-需要 TLS 或进程时，配置 `--faio_tls=y` 或 `--faio_process=y`，`add_deps("faio_module")` 保持不变。在 faio 仓库根目录执行 `xmake install -P cxx-module -o "$PWD/target/faio-module-prefix" faio_module` 可分发核心归档。安装前缀同时包含接口源码、模块元数据和共享头。通过 xmake 包消费时保留完整前缀，让下游打开 `build.c++.modules` 重建 BMI，并把 spdlog 等系统依赖加进下游目标。本地包接入示例见 [verify_xmake_consumers.py](../scripts/verify_xmake_consumers.py)。
+开启 TLS 或进程只需加上 `--faio_tls=y` 或 `--faio_process=y`，`add_deps("faio_module")` 无需修改。若需要分发模块包，可在仓库根目录执行 `xmake install -P cxx-module -o "$PWD/target/faio-module-prefix" faio_module`，安装前缀会一并包含接口源码、模块元数据和共享头。下游以包形式消费时保留完整前缀，开启 `build.c++.modules` 重建 BMI，并将 spdlog 等系统依赖加入目标；完整示例可参考 [verify_xmake_consumers.py](../scripts/verify_xmake_consumers.py)。
 
-目标名、下游接入和已知限制见[faio 模块支持](../cxx-module/README.md)。GCC 16.1.1 的 `faio.process` 在读取核心模块接口时可能报 `Bad file data`，进程模块的验证工具链是 Clang。
+更多目标名、模块列表与限制说明见[faio 模块支持](../cxx-module/README.md)。
 
-实验入口 `import faio.experimental;` 要求 Linux + GCC 16.1 + C++26，默认关闭；开关和示例见[faio 模块支持](../cxx-module/README.md#实验接口)与[实验性接口](api/experimental.md)。
+实验模块 `import faio.experimental;` 需要 Linux + GCC 16.1 + C++26，默认关闭，具体用法见[faio 模块支持](../cxx-module/README.md#实验模块)与[实验性接口](api/experimental.md)。
 
 [认识 faio](learn-faio.md) · [API 介绍](api/index.md) · [API 查询](api-reference.md)

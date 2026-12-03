@@ -90,35 +90,36 @@ inline auto socket_failure(int error = ::WSAGetLastError()) noexcept -> int {
 }
 
 /**  @brief 进程级 Winsock 2.2 lease；静态初始化线程安全且初始化失败明确可见。 */
-inline auto initialize_winsock() noexcept -> expected<void> {
-  struct lease {
-    int error{}; /**< 保存操作错误，供操作完成或重复查询时返回。 */
+inline auto initialize_winsock() noexcept -> Expected<void> {
+  class Lease {
+   public:
+    int error_{}; /**< 保存操作错误，供操作完成或重复查询时返回。 */
 
     /** @brief 取得 Winsock 2.2 初始化租约。 */
-    lease() noexcept {
+    Lease() noexcept {
       WSADATA data{};
-      error = ::WSAStartup(MAKEWORD(2, 2), &data);
-      if (!error && data.wVersion != MAKEWORD(2, 2)) {
+      error_ = ::WSAStartup(MAKEWORD(2, 2), &data);
+      if (!error_ && data.wVersion != MAKEWORD(2, 2)) {
         ::WSACleanup();
-        error = WSAVERNOTSUPPORTED;
+        error_ = WSAVERNOTSUPPORTED;
       }
     }
 
     /** @brief 释放 Winsock 初始化租约。 */
-    ~lease() {
-      if (!error)
+    ~Lease() {
+      if (!error_)
         ::WSACleanup();
     }
   };
 
-  static lease network;
-  if (network.error)
-    return std::unexpected{::faio::error{network.error, 0, error_domain::WINSOCK}};
+  static Lease network;
+  if (network.error_)
+    return std::unexpected{::faio::Error{network.error_, 0, ErrorDomain::WINSOCK}};
   return {};
 }
 
-/**  @brief 显式转换保留所有 handle 位，INVALID_SOCKET 对应 native_descriptor(-1)。 */
-inline auto as_socket(detail::native_descriptor descriptor) noexcept -> SOCKET {
+/**  @brief 显式转换保留所有 handle 位，INVALID_SOCKET 对应 NativeDescriptor(-1)。 */
+inline auto as_socket(detail::NativeDescriptor descriptor) noexcept -> SOCKET {
   return static_cast<SOCKET>(descriptor);
 }
 
@@ -127,14 +128,14 @@ inline auto as_socket(detail::native_descriptor descriptor) noexcept -> SOCKET {
  * @param descriptor 已由唯一拥有者管理的原生 SOCKET；本函数不取得关闭责任。
  * @return 原生错误域中的失败，或配置成功。
  */
-inline auto prepare_socket(detail::native_descriptor descriptor) noexcept -> expected<void> {
+inline auto prepare_socket(detail::NativeDescriptor descriptor) noexcept -> Expected<void> {
   u_long enabled = 1;
   if (::ioctlsocket(as_socket(descriptor), FIONBIO, &enabled) == SOCKET_ERROR)
-    return std::unexpected{::faio::error{::WSAGetLastError(), 0, error_domain::WINSOCK}};
+    return std::unexpected{::faio::Error{::WSAGetLastError(), 0, ErrorDomain::WINSOCK}};
   if (!::SetHandleInformation(
           reinterpret_cast<HANDLE>(as_socket(descriptor)), HANDLE_FLAG_INHERIT, 0))
     return std::unexpected{
-        ::faio::error{static_cast<int>(::GetLastError()), 0, error_domain::WIN32_API}};
+        ::faio::Error{static_cast<int>(::GetLastError()), 0, ErrorDomain::WIN32_API}};
   return {};
 }
 
@@ -162,7 +163,7 @@ inline auto socket_extension(SOCKET socket, GUID identifier, Function& function)
  *  @brief 短非阻塞分散 IO 的 WSABUF 适配；常见少量向量使用栈存储。
  * @details 只复制描述符，绝不复制 payload；过长元素返回 EINVAL，禁止 ULONG 截断。
  */
-class socket_vectors {
+class SocketVectors {
  public:
   /**  @brief 检查公开 iovec 约定，并建立仅借用 payload 的 WSABUF 数组。 */
   bool prepare(const iovec* vectors, std::size_t count) noexcept {
@@ -222,11 +223,11 @@ class socket_vectors {
  * @return 实际复制字节，或 -1；截断成功返回复制量并置 MSG_TRUNC/MSG_CTRUNC。
  * @details 不传 OVERLAPPED，返回后没有内核对栈 WSABUF 的借用责任。
  */
-inline auto recv_message(detail::native_descriptor descriptor, msghdr* message, int flags) noexcept
+inline auto recv_message(detail::NativeDescriptor descriptor, msghdr* message, int flags) noexcept
     -> std::intptr_t {
   if (!message)
     return socket_failure(WSAEFAULT);
-  socket_vectors vectors;
+  SocketVectors vectors;
   if (!vectors.prepare(message->msg_iov, message->msg_iovlen))
     return -1;
   if (message->msg_controllen > std::numeric_limits<ULONG>::max())
@@ -275,12 +276,12 @@ inline auto recv_message(detail::native_descriptor descriptor, msghdr* message, 
  * @param flags 原生发送标志及库私有 MSG_DONTWAIT。
  * @return 已交给传输层的字节，或 -1；UDP 超大消息不会拆成多个包。
  */
-inline auto send_message(detail::native_descriptor descriptor,
+inline auto send_message(detail::NativeDescriptor descriptor,
                          const msghdr* message,
                          int flags) noexcept -> std::intptr_t {
   if (!message)
     return socket_failure(WSAEFAULT);
-  socket_vectors vectors;
+  SocketVectors vectors;
   if (!vectors.prepare(message->msg_iov, message->msg_iovlen))
     return -1;
   if (message->msg_controllen > std::numeric_limits<ULONG>::max())

@@ -14,38 +14,38 @@ namespace faio::runtime::detail {
  *          FIFO、全局或窃取任务开始新的链；driver/等待边界显式结束旧链。
  *          所有父子 task 仍通过原 TLS 额度执行条件让出。
  */
-class local_execution_budget {
+class LocalExecutionBudget {
  public:
   /**  @brief 实际恢复协程时的 TLS 作用域，同时领取和归还连续执行链的剩余预算。 */
-  class execution_scope {
+  class ExecutionScope {
    public:
     /**  @param from_fast 是否由本 worker 的私有快速槽取得本次任务。 */
-    execution_scope(local_execution_budget& owner, bool from_fast) noexcept
+    ExecutionScope(LocalExecutionBudget& owner, bool from_fast) noexcept
         : owner_(owner),
           poll_(from_fast && owner.active_ && owner.remaining_ != 0
                     ? owner.remaining_
                     : ::faio::detail::cooperative_budget_limit) {}
 
     /** @brief 禁止复制构造执行上下文作用域。 */
-    execution_scope(const execution_scope&) = delete;
+    ExecutionScope(const ExecutionScope&) = delete;
 
     /** @brief 禁止复制赋值。 */
-    execution_scope& operator=(const execution_scope&) = delete;
+    ExecutionScope& operator=(const ExecutionScope&) = delete;
 
     /** @brief 销毁执行上下文作用域。 */
-    ~execution_scope() {
-      owner_.remaining_ = ::faio::detail::current_thread_context().poll.remaining;
+    ~ExecutionScope() {
+      owner_.remaining_ = ::faio::detail::current_thread_context().poll_.remaining_;
       owner_.active_ = true;
     }
 
    private:
-    local_execution_budget& owner_; /**< 所属线程的连续执行预算；跨线程任务不借用它。 */
-    ::faio::detail::cooperative_poll_scope
+    LocalExecutionBudget& owner_; /**< 所属线程的连续执行预算；跨线程任务不借用它。 */
+    ::faio::detail::CooperativePollScope
         poll_; /**< 通过 scope 在退出时恢复外层 TLS 预算，支持嵌套及异常退出。 */
   };
 
   /**  @brief 选取后仅在实际 resume 周围调用，不把未执行的选择计为消耗。 */
-  execution_scope begin(bool from_fast) noexcept { return execution_scope{*this, from_fast}; }
+  ExecutionScope begin(bool from_fast) noexcept { return ExecutionScope{*this, from_fast}; }
 
   /**  @brief 预算耗尽时先尝试本地 FIFO，只有 FIFO 为空时才允许快速槽以完整预算继续执行。 */
   bool exhausted() const noexcept { return active_ && remaining_ == 0; }

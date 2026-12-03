@@ -3,16 +3,14 @@
  * @brief 连接 TCP 回显服务器，依次发送和校验十条消息。
  */
 #include <faio/faio.hpp>
-
 #include <exception>
 #include <format>
 #include <span>
 #include <string>
 
-namespace {
 /** @brief 每次读满当前消息的长度，避免把流的一次短读当作完整回显。 */
-faio::task<int> request_echo(std::string address) {
-  auto stream = co_await faio::net::tcp_stream::connect(address);
+faio::Task<int> request_echo(std::string address) {
+  auto stream = co_await faio::net::TcpStream::connect(address);
   if (!stream) {
     faio::log::logger().error("连接 {} 失败：{}", address, stream.error().message());
     co_return 1;
@@ -48,14 +46,8 @@ faio::task<int> request_echo(std::string address) {
   faio::log::logger().info("TCP 客户端完成 10 次回显");
   co_return 0;
 }
-}  // namespace
 
-/** @brief 可选参数指定服务器地址，完成十次收发后退出。 */
 int main(int argc, char** argv) {
-  if (argc > 2) {
-    faio::log::logger().error("用法：{} [服务器地址]", argv[0]);
-    return 2;
-  }
   try {
     return faio::block_on(request_echo(argc == 2 ? argv[1] : "127.0.0.1:8080"));
   } catch (const std::exception& error) {

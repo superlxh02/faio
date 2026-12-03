@@ -15,38 +15,40 @@
 namespace faio {
 namespace detail {
 /** @brief 在已有父停止连接之外保有传入令牌的连接。 */
-struct additional_stop_state : linked_stop_state {
-  additional_stop_state(std::stop_token extra, const task_context& parent)
-      : linked_stop_state(parent.stop_token, parent.cancellation_owner) {
+class AdditionalStopState : public LinkedStopState {
+ public:
+  AdditionalStopState(std::stop_token extra, const task_context_t& parent)
+      : LinkedStopState(parent.stop_token_, parent.cancellation_owner_) {
     if (extra.stop_possible())
-      additional_link.emplace(extra, forward{&source});
+      additional_link_.emplace(extra, forward{&source_});
   }
 
-  std::optional<std::stop_callback<forward>> additional_link;
+  std::optional<std::stop_callback<forward>> additional_link_;
 };
 
 /** @brief 复用原生交接和结果消费，仅在子任务发布前替换其停止源。 */
 template <class T, class S, bool Observe>
-struct with_stop_token_awaiter {
-  using scheduler_type = S;
-  using native_awaiter = typename task<T, S>::awaiter;
-  using work_awaiter = std::conditional_t<Observe, settling_awaiter<T, S>, native_awaiter>;
+class WithStopTokenAwaiter {
+ public:
+  using SchedulerType = S;
+  using NativeAwaiter = typename Task<T, S>::Awaiter;
+  using WorkAwaiter = std::conditional_t<Observe, SettlingAwaiter<T, S>, NativeAwaiter>;
 
-  work_awaiter work;
-  std::stop_token extra;
+  WorkAwaiter work_;
+  std::stop_token extra_;
 
-  bool await_ready() const noexcept { return work.await_ready(); }
+  bool await_ready() const noexcept { return work_.await_ready(); }
 
   template <class Parent>
   std::coroutine_handle<> await_suspend(std::coroutine_handle<Parent> parent) {
-    auto owner = std::make_shared<additional_stop_state>(extra, parent.promise().context);
+    auto owner = std::make_shared<AdditionalStopState>(extra_, parent.promise().context_);
     if constexpr (Observe)
-      return work.child.await_suspend_impl(parent, owner);
+      return work_.child_.await_suspend_impl(parent, owner);
     else
-      return work.await_suspend_impl(parent, owner);
+      return work_.await_suspend_impl(parent, owner);
   }
 
-  decltype(auto) await_resume() { return work.await_resume(); }
+  decltype(auto) await_resume() { return work_.await_resume(); }
 };
 }  // namespace detail
 
@@ -58,12 +60,12 @@ struct with_stop_token_awaiter {
  * @param work 转入局部停止边界的用户任务。
  */
 template <class T, class S>
-task<T, S> with_stop_token(std::stop_token token, task<T, S> work) {
+Task<T, S> with_stop_token(std::stop_token token, Task<T, S> work) {
   if constexpr (std::is_void_v<T>) {
-    co_await detail::with_stop_token_awaiter<T, S, false>{std::move(work).operator co_await(),
-                                                          std::move(token)};
+    co_await detail::WithStopTokenAwaiter<T, S, false>{std::move(work).operator co_await(),
+                                                       std::move(token)};
   } else {
-    co_return co_await detail::with_stop_token_awaiter<T, S, false>{
+    co_return co_await detail::WithStopTokenAwaiter<T, S, false>{
         std::move(work).operator co_await(), std::move(token)};
   }
 }

@@ -25,64 +25,65 @@ namespace faio::runtime::detail {
  *          并发生产者最多 N 个，加上唯一消费者，满足 SCQ 的并发数限制。
  *          try_push 不可接纳时返回 false，句柄仍归调用者。
  */
-template <std::size_t default_capacity = 256>
-class mpsc_ready_queue {
-  using reservation_phase = ready_reservation_storage::reservation_phase;
+template <std::size_t DefaultCapacity = 256>
+class MpscReadyQueue {
+  using ReservationPhase = ReadyReservationStorage::ReservationPhase;
   static_assert(std::atomic<bool>::is_always_lock_free);
 
   /** @brief 有界就绪队列的槽位存储。 */
-  struct storage : ready_reservation_storage {
+  class Storage : public ReadyReservationStorage {
+   public:
     /** @brief 构造有界就绪队列的槽位存储。 */
-    explicit storage(std::size_t count)
-        : ready_reservation_storage(count), ready_indices(count * 2) {}
+    explicit Storage(std::size_t count)
+        : ReadyReservationStorage(count), ready_indices_(count * 2) {}
 
     /** @brief 发布就绪任务。 */
     void publish(std::size_t index, std::coroutine_handle<> handle, bool local = false) noexcept {
-      handles[index] = handle;
+      handles_[index] = handle;
       bool empty_hint = false;
-      if (local && !lookahead
-          && has_ready.compare_exchange_strong(
+      if (local && !lookahead_
+          && has_ready_.compare_exchange_strong(
               empty_hint, true, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-        lookahead = index;
+        lookahead_ = index;
         return;
       }
-      ready_indices.push(index);
-      has_ready.store(true, std::memory_order_release);
+      ready_indices_.push(index);
+      has_ready_.store(true, std::memory_order_release);
     }
 
     /** @brief 将就绪任务写入预留槽位。 */
     bool publish_reserved(std::size_t index,
                           std::coroutine_handle<> handle,
                           bool local = false) noexcept {
-      if (!handle || !accepting.load(std::memory_order_acquire))
+      if (!handle || !accepting_.load(std::memory_order_acquire))
         return false;
-      auto expected = reservation_phase::RESERVED;
-      auto& record = reservations[index];
-      if (!record.phase.compare_exchange_strong(expected,
-                                                reservation_phase::QUEUED,
-                                                std::memory_order_acq_rel,
-                                                std::memory_order_relaxed))
+      auto expected = ReservationPhase::RESERVED;
+      auto& record = reservations_[index];
+      if (!record.phase_.compare_exchange_strong(expected,
+                                                 ReservationPhase::QUEUED,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed))
         return false;
-      record.users.fetch_add(1, std::memory_order_relaxed);
+      record.users_.fetch_add(1, std::memory_order_relaxed);
       publish(index, handle, local);
       return true;
     }
 
     /** @brief 尝试领取一个就绪任务。 */
     std::optional<std::coroutine_handle<>> try_pop() noexcept {
-      if (!lookahead && !has_ready.load(std::memory_order_acquire))
+      if (!lookahead_ && !has_ready_.load(std::memory_order_acquire))
         return std::nullopt;
-      if (!lookahead)
+      if (!lookahead_)
         refill();
-      if (!lookahead)
+      if (!lookahead_)
         return std::nullopt;
-      const auto index = *std::exchange(lookahead, std::nullopt);
-      const auto handle = std::exchange(handles[index], std::coroutine_handle<>{});
-      if (reserved[index]) {
-        reservations[index].phase.store(reservation_phase::CONSUMED, std::memory_order_release);
+      const auto index = *std::exchange(lookahead_, std::nullopt);
+      const auto handle = std::exchange(handles_[index], std::coroutine_handle<>{});
+      if (reserved_[index]) {
+        reservations_[index].phase_.store(ReservationPhase::CONSUMED, std::memory_order_release);
         release_reservation(index);
       } else {
-        free_indices.push(index);
+        free_indices_.push(index);
       }
       refill();
       return handle;
@@ -90,67 +91,67 @@ class mpsc_ready_queue {
 
     /** @brief 从就绪索引环补充预读索引，未取得索引时更新并复查就绪提示。 */
     void refill() noexcept {
-      assert(!lookahead);
-      lookahead = ready_indices.try_pop();
-      if (lookahead)
+      assert(!lookahead_);
+      lookahead_ = ready_indices_.try_pop();
+      if (lookahead_)
         return;
-      has_ready.exchange(false, std::memory_order_acq_rel);
-      lookahead = ready_indices.try_pop();
-      if (lookahead)
-        has_ready.store(true, std::memory_order_release);
+      has_ready_.exchange(false, std::memory_order_acq_rel);
+      lookahead_ = ready_indices_.try_pop();
+      if (lookahead_)
+        has_ready_.store(true, std::memory_order_release);
     }
 
-    scq_index_ring<true> ready_indices;
-    alignas(128) std::atomic<bool> accepting{true};
-    alignas(128) std::atomic<bool> has_ready{};
-    alignas(128) std::optional<std::size_t> lookahead;
+    ScqIndexRing<true> ready_indices_;
+    alignas(128) std::atomic<bool> accepting_{true};
+    alignas(128) std::atomic<bool> has_ready_{};
+    alignas(128) std::optional<std::size_t> lookahead_;
   };
 
  public:
-  using reservation = ready_reservation<default_capacity>;
+  using Reservation = ReadyReservation<DefaultCapacity>;
 
   /** @brief 构造有界多生产者就绪任务队列。 */
-  explicit mpsc_ready_queue(std::size_t capacity = default_capacity)
-      : state_(std::make_shared<storage>(checked_capacity(capacity))) {}
+  explicit MpscReadyQueue(std::size_t capacity = DefaultCapacity)
+      : state_(std::make_shared<Storage>(checked_capacity(capacity))) {}
 
   /** @brief 禁止复制构造有界多生产者就绪任务队列。 */
-  mpsc_ready_queue(const mpsc_ready_queue&) = delete;
+  MpscReadyQueue(const MpscReadyQueue&) = delete;
   /** @brief 禁止复制赋值。 */
-  mpsc_ready_queue& operator=(const mpsc_ready_queue&) = delete;
+  MpscReadyQueue& operator=(const MpscReadyQueue&) = delete;
   /** @brief 禁止移动构造有界多生产者就绪任务队列。 */
-  mpsc_ready_queue(mpsc_ready_queue&&) = delete;
+  MpscReadyQueue(MpscReadyQueue&&) = delete;
   /** @brief 禁止移动赋值。 */
-  mpsc_ready_queue& operator=(mpsc_ready_queue&&) = delete;
+  MpscReadyQueue& operator=(MpscReadyQueue&&) = delete;
 
   /** @brief 销毁有界多生产者就绪任务队列。 */
-  ~mpsc_ready_queue() {
-    state_->accepting.store(false, std::memory_order_release);
+  ~MpscReadyQueue() {
+    state_->accepting_.store(false, std::memory_order_release);
     while (state_->try_pop()) {
     }
   }
 
   /** @brief 预留后续恢复或提交所需容量。 */
-  reservation reserve() noexcept {
+  Reservation reserve() noexcept {
     auto* state = state_.get();
-    if (!state->accepting.load(std::memory_order_acquire))
+    if (!state->accepting_.load(std::memory_order_acquire))
       return {};
-    const auto index = state->free_indices.try_pop();
+    const auto index = state->free_indices_.try_pop();
     if (!index)
       return {};
-    auto& record = state->reservations[*index];
-    record.keepalive = state_;
-    record.phase.store(reservation_phase::RESERVED, std::memory_order_relaxed);
-    record.users.store(1, std::memory_order_relaxed);
-    state->reserved[*index] = true;
-    return reservation{state, *index};
+    auto& record = state->reservations_[*index];
+    record.keepalive_ = state_;
+    record.phase_.store(ReservationPhase::RESERVED, std::memory_order_relaxed);
+    record.users_.store(1, std::memory_order_relaxed);
+    state->reserved_[*index] = true;
+    return Reservation{state, *index};
   }
 
   /** @brief 尝试向有界队列发布一个就绪任务。 */
   bool try_push(std::coroutine_handle<> handle) noexcept {
     auto* state = state_.get();
-    if (!handle || !state->accepting.load(std::memory_order_acquire))
+    if (!handle || !state->accepting_.load(std::memory_order_acquire))
       return false;
-    const auto index = state->free_indices.try_pop();
+    const auto index = state->free_indices_.try_pop();
     if (!index)
       return false;
     state->publish(*index, handle);
@@ -160,9 +161,9 @@ class mpsc_ready_queue {
   /** @brief 尝试向所属线程发布一个就绪任务。 */
   bool try_push_local(std::coroutine_handle<> handle) noexcept {
     auto* state = state_.get();
-    if (!handle || !state->accepting.load(std::memory_order_acquire))
+    if (!handle || !state->accepting_.load(std::memory_order_acquire))
       return false;
-    const auto index = state->free_indices.try_pop();
+    const auto index = state->free_indices_.try_pop();
     if (!index)
       return false;
     state->publish(*index, handle, true);
@@ -189,7 +190,7 @@ class mpsc_ready_queue {
   std::optional<std::coroutine_handle<>> try_pop() noexcept { return state_->try_pop(); }
 
   /** @brief 判断存储或队列是否为空。 */
-  bool empty() const noexcept { return !state_->has_ready.load(std::memory_order_acquire); }
+  bool empty() const noexcept { return !state_->has_ready_.load(std::memory_order_acquire); }
 
   /** @brief 读取固定存储容量。 */
   std::size_t capacity() const noexcept { return state_->capacity; }
@@ -202,30 +203,30 @@ class mpsc_ready_queue {
   }
 
  private:
-  friend struct mpsc_ready_queue_test_access;
-  friend class ready_reservation<default_capacity>;
-  std::shared_ptr<storage> state_;
+  friend class MpscReadyQueueTestAccess;
+  friend class ReadyReservation<DefaultCapacity>;
+  std::shared_ptr<Storage> state_;
 };
 
 /** @brief 发布任务与检查所属队列需要 storage 的完整定义；生命周期管理本身仅依赖轻量的基础头文件。 */
-template <std::size_t default_capacity>
-bool ready_reservation<default_capacity>::belongs_to(
-    const mpsc_ready_queue<default_capacity>& queue) const noexcept {
+template <std::size_t DefaultCapacity>
+bool ReadyReservation<DefaultCapacity>::belongs_to(
+    const MpscReadyQueue<DefaultCapacity>& queue) const noexcept {
   return state_ == queue.state_.get();
 }
 
 /** @brief 发布就绪任务。 */
-template <std::size_t default_capacity>
-bool ready_reservation<default_capacity>::publish(std::coroutine_handle<> handle) const noexcept {
-  using storage = typename mpsc_ready_queue<default_capacity>::storage;
-  return state_ && static_cast<storage*>(state_)->publish_reserved(index_, handle);
+template <std::size_t DefaultCapacity>
+bool ReadyReservation<DefaultCapacity>::publish(std::coroutine_handle<> handle) const noexcept {
+  using Storage = typename MpscReadyQueue<DefaultCapacity>::Storage;
+  return state_ && static_cast<Storage*>(state_)->publish_reserved(index_, handle);
 }
 
 /** @brief 向所属工作线程发布就绪任务。 */
-template <std::size_t default_capacity>
-bool ready_reservation<default_capacity>::publish_local(
+template <std::size_t DefaultCapacity>
+bool ReadyReservation<DefaultCapacity>::publish_local(
     std::coroutine_handle<> handle) const noexcept {
-  using storage = typename mpsc_ready_queue<default_capacity>::storage;
-  return state_ && static_cast<storage*>(state_)->publish_reserved(index_, handle, true);
+  using Storage = typename MpscReadyQueue<DefaultCapacity>::Storage;
+  return state_ && static_cast<Storage*>(state_)->publish_reserved(index_, handle, true);
 }
 }  // namespace faio::runtime::detail

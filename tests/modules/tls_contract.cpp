@@ -17,34 +17,34 @@ import faio;
 namespace {
 using namespace std::chrono_literals;
 
-faio::task<bool> accept_client(faio::net::tcp_listener& listener, faio::tls::server_config config) {
+faio::Task<bool> accept_client(faio::net::TcpListener& listener, faio::tls::ServerConfig config) {
   auto accepted = co_await listener.accept().set_timeout(5s);
   if (!accepted)
     co_return false;
-  const faio::tls::tls_acceptor acceptor{std::move(config)};
+  const faio::tls::TlsAcceptor acceptor{std::move(config)};
   const auto stream = co_await acceptor.accept(std::move(std::get<0>(*accepted)));
   co_return !stream;
 }
 
-faio::task<bool> check_client(faio::net::endpoint endpoint, faio::tls::client_config config) {
-  auto socket = co_await faio::net::tcp_stream::connect(endpoint);
+faio::Task<bool> check_client(faio::net::Endpoint endpoint, faio::tls::ClientConfig config) {
+  auto socket = co_await faio::net::TcpStream::connect(endpoint);
   if (!socket)
     co_return false;
-  const faio::tls::tls_connector connector{std::move(config)};
-  auto name = faio::tls::server_name::parse("wrong-host.invalid").value();
+  const faio::tls::TlsConnector connector{std::move(config)};
+  auto name = faio::tls::ServerName::parse("wrong-host.invalid").value();
   const auto stream = co_await connector.connect(std::move(name), std::move(*socket));
   if (stream)
     co_return false;
   const auto& error = stream.error();
-  co_return error.domain() == faio::error_domain::TLS&& error.value()
-          == static_cast<int>(faio::tls::errc::HOSTNAME_MISMATCH)
-      && error.context() && error.context()->verify_code.has_value();
+  co_return error.domain() == faio::ErrorDomain::TLS&& error.value()
+          == static_cast<int>(faio::tls::Errc::HOSTNAME_MISMATCH)
+      && error.context() && error.context()->verify_code_.has_value();
 }
 
-faio::task<bool> reject_wrong_hostname(faio::tls::client_config client,
-                                       faio::tls::server_config server) {
-  const faio::net::endpoint loopback{faio::net::ipv4_addr{127, 0, 0, 1}, 0};
-  auto listener = faio::net::tcp_listener::bind(loopback);
+faio::Task<bool> reject_wrong_hostname(faio::tls::ClientConfig client,
+                                       faio::tls::ServerConfig server) {
+  const faio::net::Endpoint loopback{faio::net::Ipv4Addr{127, 0, 0, 1}, 0};
+  auto listener = faio::net::TcpListener::bind(loopback);
   if (!listener)
     co_return false;
   const auto endpoint = listener->local_addr().value();
@@ -57,16 +57,16 @@ faio::task<bool> reject_wrong_hostname(faio::tls::client_config client,
 int main(int argc, char** argv) {
   if (argc != 4)
     return 2;
-  const auto name = faio::tls::server_name::parse("LOCALHOST.");
+  const auto name = faio::tls::ServerName::parse("LOCALHOST.");
   if (!name || name->value() != "localhost" || name->is_ip()
-      || faio::tls::server_name::parse("*.localhost"))
+      || faio::tls::ServerName::parse("*.localhost"))
     return 1;
-  auto identity = faio::tls::identity::from_pem_files(argv[1], argv[2]);
-  auto roots = faio::tls::trust_store::from_pem_file(argv[3]);
-  if (!identity || !roots || faio::tls::trust_store::from_pem("invalid CA"))
+  auto identity = faio::tls::Identity::from_pem_files(argv[1], argv[2]);
+  auto roots = faio::tls::TrustStore::from_pem_file(argv[3]);
+  if (!identity || !roots || faio::tls::TrustStore::from_pem("invalid CA"))
     return 1;
-  auto config = faio::tls::client_config::builder(*roots).with_alpn({"h2"}).build();
-  auto server = faio::tls::server_config::builder(std::move(*identity)).build();
+  auto config = faio::tls::ClientConfig::builder(*roots).with_alpn({"h2"}).build();
+  auto server = faio::tls::ServerConfig::builder(std::move(*identity)).build();
   if (!config || !server || config->alpn_protocols().size() != 1
       || config->alpn_protocols().front() != "h2")
     return 1;

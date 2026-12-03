@@ -8,8 +8,8 @@
 
 namespace faio::io {
 template <class T>
-concept async_writer = requires(T& writer, io_buffer buffer) {
-  { writer.write(std::move(buffer)) } -> io_awaitable_of<io_transfer>;
+concept async_writer = requires(T& writer, IoBuffer buffer) {
+  { writer.write(std::move(buffer)) } -> io_awaitable_of<io_transfer_t>;
 };
 template <class T>
 concept borrowed_async_writer = requires(T& writer, std::span<const char> buffer) {

@@ -17,10 +17,10 @@ namespace faio::time::detail {
  */
 template <class T>
   requires io::detail::io_registrant_operation<T> && std::same_as<T, std::remove_cvref_t<T>>
-class timeout_adapter : public T {
+class TimeoutAdapter : public T {
  public:
   /** @brief 构造异步超时适配器。 */
-  explicit timeout_adapter(T&& operation) noexcept(std::is_nothrow_move_constructible_v<T>)
+  explicit TimeoutAdapter(T&& operation) noexcept(std::is_nothrow_move_constructible_v<T>)
       : T(std::move(operation)) {}
 };
 }  // namespace faio::time::detail

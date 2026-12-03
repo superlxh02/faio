@@ -47,22 +47,22 @@ int run_child(std::string_view mode) {
  * @details output 并发读取管道。捕获上限限制输出占用的内存，
  * 截止时间限制整个操作，标准输入设为空设备。
  */
-faio::task<void> capture_output(const std::filesystem::path& executable) {
-  faio::process::command command{executable};
-  command.args({"--child", "output"}).set_stdin(faio::process::stdio::null());
+faio::Task<void> capture_output(const std::filesystem::path& executable) {
+  faio::process::Command command{executable};
+  command.args({"--child", "output"}).set_stdin(faio::process::Stdio::null());
 
-  faio::process::capture_options options;
-  options.max_stdout_bytes = 1024;
-  options.max_stderr_bytes = 1024;
-  options.max_total_bytes = 2048;
-  options.operation.deadline = steady_clock::now() + 5s;
+  faio::process::capture_options_t options;
+  options.max_stdout_bytes_ = 1024;
+  options.max_stderr_bytes_ = 1024;
+  options.max_total_bytes_ = 2048;
+  options.operation_.deadline_ = steady_clock::now() + 5s;
   auto output = co_await command.output(options);
   if (!output)
     throw std::runtime_error("捕获输出失败：" + std::string{output.error().message()});
 
-  const std::string_view standard_output{output->stdout_data.data(), output->stdout_data.size()};
-  const std::string_view standard_error{output->stderr_data.data(), output->stderr_data.size()};
-  if (!output->status.success() || standard_output != "child output"
+  const std::string_view standard_output{output->stdout_data_.data(), output->stdout_data_.size()};
+  const std::string_view standard_error{output->stderr_data_.data(), output->stderr_data_.size()};
+  if (!output->status_.success() || standard_output != "child output"
       || standard_error != "child diagnostic")
     throw std::runtime_error("捕获结果与子进程协议不符");
   faio::log::logger().info("stdout: {}", standard_output);
@@ -75,29 +75,29 @@ faio::task<void> capture_output(const std::filesystem::path& executable) {
  * @details wait 到期只结束本次等待。kill 请求终止并等待退出，
  * 随后的 wait 读取已经缓存的退出状态。kill_on_drop 为异常路径提供清理。
  */
-faio::task<void> stop_on_timeout(const std::filesystem::path& executable) {
-  faio::process::command command{executable};
-  command.args({"--child", "sleep"}).set_stdin(faio::process::stdio::null()).kill_on_drop(true);
-  auto child = co_await command.spawn_async({.deadline = steady_clock::now() + 5s});
+faio::Task<void> stop_on_timeout(const std::filesystem::path& executable) {
+  faio::process::Command command{executable};
+  command.args({"--child", "sleep"}).set_stdin(faio::process::Stdio::null()).kill_on_drop(true);
+  auto child = co_await command.spawn_async({.deadline_ = steady_clock::now() + 5s});
   if (!child)
     throw std::runtime_error("启动子进程失败：" + std::string{child.error().message()});
 
-  auto early_status = co_await child->wait({.deadline = steady_clock::now() + 100ms});
+  auto early_status = co_await child->wait({.deadline_ = steady_clock::now() + 100ms});
   if (early_status || early_status.error().value() != ETIMEDOUT)
     throw std::runtime_error("预期等待子进程时发生超时");
 
   const auto deadline = steady_clock::now() + 5s;
-  auto killed = co_await child->kill({.deadline = deadline});
+  auto killed = co_await child->kill({.deadline_ = deadline});
   if (!killed)
     throw std::runtime_error("终止子进程失败：" + std::string{killed.error().message()});
-  auto status = co_await child->wait({.deadline = deadline});
+  auto status = co_await child->wait({.deadline_ = deadline});
   if (!status)
     throw std::runtime_error("读取退出状态失败：" + std::string{status.error().message()});
   faio::log::logger().info("等待超时后已终止并回收：{}", status->to_string());
 }
 
 /** @brief 在一次异步入口内依次执行捕获和超时演示。 */
-faio::task<void> demonstrate(std::filesystem::path executable) {
+faio::Task<void> demonstrate(std::filesystem::path executable) {
   co_await capture_output(executable);
   co_await stop_on_timeout(executable);
 }

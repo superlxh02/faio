@@ -11,7 +11,7 @@ namespace {
 std::atomic<bool> finished{}; /**< 后台任务完成标记。 */
 
 /** @brief 让出执行权后记录后台任务完成。 */
-faio::task<void> background() {
+faio::Task<void> background() {
   co_await faio::this_coro::yield();
   finished.store(true);
 }
@@ -24,10 +24,10 @@ void verify_drain() {
 }  // namespace
 
 /** @brief 注册退出检查并提交后台任务。 */
-[[= faio::experimental::main(async_main)]][[= faio::experimental::runtime_options{
-    .mode = faio::runtime::mode::MULTI_THREAD,
-    .workers = 2,
-    .exit_policy = faio::experimental::entry_exit_policy::DRAIN}]] faio::task<int>
+[[= faio::experimental::main(async_main)]][[= faio::experimental::runtime_options_t{
+    .mode_ = faio::runtime::Mode::MULTI_THREAD,
+    .workers_ = 2,
+    .exit_policy_ = faio::experimental::EntryExitPolicy::DRAIN}]] faio::Task<int>
     async_main(int, char**) {
   if (std::atexit(verify_drain) != 0)
     co_return 1;

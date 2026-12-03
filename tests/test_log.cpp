@@ -7,34 +7,44 @@
 #include <gtest/gtest.h>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <charconv>
+#include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <latch>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace log_test {
-struct observed_value {
-  int value;
-  int* calls;
-  bool fail{};
+struct observed_value_t {
+  int value_;
+  int* calls_;
+  bool fail_{};
 };
 }  // namespace log_test
 
 template <>
-struct std::formatter<log_test::observed_value> : std::formatter<int> {
-  auto format(const log_test::observed_value& value, std::format_context& context) const {
-    ++*value.calls;
-    if (value.fail)
+struct std::formatter<log_test::observed_value_t> : std::formatter<int> {
+  auto format(const log_test::observed_value_t& value, std::format_context& context) const {
+    ++*value.calls_;
+    if (value.fail_)
       throw std::format_error("formatter failed");
-    return std::formatter<int>::format(value.value, context);
+    return std::formatter<int>::format(value.value_, context);
   }
 };
 
@@ -47,75 +57,160 @@ constexpr std::string_view line_ending{"\r\n"};
 constexpr std::string_view line_ending{"\n"};
 #endif
 
-using faio_test::temporary_directory;
+using faio_test::TemporaryDirectory;
 using faio_test::read_file;
 
-class captured_stream {
+class CapturedStream {
+  static int file_descriptor(std::FILE* file) noexcept {
+#if defined(_WIN32)
+    return ::_fileno(file);
+#else
+    return ::fileno(file);
+#endif
+  }
+
+  static int duplicate(int descriptor) noexcept {
+#if defined(_WIN32)
+    return ::_dup(descriptor);
+#else
+    return ::dup(descriptor);
+#endif
+  }
+
+  static int duplicate_to(int source, int destination) noexcept {
+    int result;
+    do {
+#if defined(_WIN32)
+      result = ::_dup2(source, destination);
+#else
+      result = ::dup2(source, destination);
+#endif
+    } while (result < 0 && errno == EINTR);
+    return result;
+  }
+
+  class SavedDescriptor {
+   public:
+    explicit SavedDescriptor(int descriptor) : descriptor_(duplicate(descriptor)) {
+      if (descriptor_ < 0)
+        throw std::system_error(errno, std::generic_category(), "duplicate captured stream");
+    }
+
+    SavedDescriptor(const SavedDescriptor&) = delete;
+    SavedDescriptor& operator=(const SavedDescriptor&) = delete;
+
+    ~SavedDescriptor() {
+#if defined(_WIN32)
+      (void)::_close(descriptor_);
+#else
+      (void)::close(descriptor_);
+#endif
+    }
+
+    int get() const noexcept { return descriptor_; }
+
+   private:
+    int descriptor_;
+  };
+
+  class FileCloser {
+   public:
+    void operator()(std::FILE* file) const noexcept { (void)std::fclose(file); }
+  };
+
+  using FileOwner = std::unique_ptr<std::FILE, FileCloser>;
+
+  static FileOwner open_capture_file(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    FileOwner file{::_wfopen(path.c_str(), L"w+b")};
+#else
+    FileOwner file{std::fopen(path.c_str(), "w+b")};
+#endif
+    if (!file)
+      throw std::system_error(errno, std::generic_category(), "open stream capture");
+    return file;
+  }
+
  public:
-  explicit captured_stream(bool standard_output) : standard_output_(standard_output) {
-    if (standard_output_)
-      testing::internal::CaptureStdout();
-    else
-      testing::internal::CaptureStderr();
+  explicit CapturedStream(bool standard_output)
+      : file_(open_capture_file(directory_.path() / "capture.log")),
+        stream_(standard_output ? stdout : stderr),
+        descriptor_(file_descriptor(stream_)),
+        saved_descriptor_(descriptor_) {
+    if (std::fflush(stream_) != 0)
+      throw std::system_error(errno, std::generic_category(), "flush captured stream");
+    if (duplicate_to(file_descriptor(file_.get()), descriptor_) < 0)
+      throw std::system_error(errno, std::generic_category(), "redirect captured stream");
+    active_ = true;
   }
 
-  captured_stream(const captured_stream&) = delete;
-  captured_stream& operator=(const captured_stream&) = delete;
+  CapturedStream(const CapturedStream&) = delete;
+  CapturedStream& operator=(const CapturedStream&) = delete;
 
-  ~captured_stream() {
-    if (active_)
-      (void)finish();
-  }
+  ~CapturedStream() { restore(); }
 
   auto finish() -> std::string {
-    active_ = false;
-    return standard_output_ ? testing::internal::GetCapturedStdout()
-                            : testing::internal::GetCapturedStderr();
+    restore();
+    file_.reset();
+    return read_file(directory_.path() / "capture.log");
   }
 
  private:
-  bool standard_output_;
-  bool active_{true};
+  void restore() noexcept {
+    if (!active_)
+      return;
+    (void)std::fflush(stream_);
+    if (duplicate_to(saved_descriptor_.get(), descriptor_) < 0)
+      std::terminate();
+    active_ = false;
+  }
+
+  TemporaryDirectory directory_;
+  FileOwner file_;
+  std::FILE* stream_;
+  int descriptor_;
+  SavedDescriptor saved_descriptor_;
+  bool active_{};
 };
 
-auto file_configuration(const std::filesystem::path& path) -> logger_options {
-  logger_options options;
-  options.console.enabled = false;
-  options.min_level = level::trace;
-  options.pattern = "%v";
-  options.files.push_back(file_options{.path = path});
+auto file_configuration(const std::filesystem::path& path) -> logger_options_t {
+  logger_options_t options;
+  options.console_.enabled_ = false;
+  options.min_level_ = Level::TRACE;
+  options.pattern_ = "%v";
+  options.files_.push_back(file_options_t{.path_ = path});
   return options;
 }
 
-static_assert(std::is_same_v<decltype(logger()), logger_type&>);
-static_assert(!std::is_copy_constructible_v<logger_type>);
-static_assert(!std::is_move_constructible_v<logger_type>);
+static_assert(std::is_same_v<decltype(logger()), LoggerType&>);
+static_assert(!std::is_copy_constructible_v<LoggerType>);
+static_assert(!std::is_move_constructible_v<LoggerType>);
 }  // namespace
 
 TEST(Log, DefaultConfiguration) {
-  const logger_type log;
+  const LoggerType log;
   EXPECT_EQ(log.name(), "faio");
-  EXPECT_EQ(log.get_level(), level::info);
-  EXPECT_EQ(log.get_flush_level(), level::warn);
-  EXPECT_FALSE(log.should_log(level::debug));
-  EXPECT_TRUE(log.should_log(level::info));
-  EXPECT_TRUE(log.should_log(level::critical));
-  EXPECT_FALSE(log.should_log(level::off));
+  EXPECT_EQ(log.get_level(), Level::INFO);
+  EXPECT_EQ(log.get_flush_level(), Level::WARN);
+  EXPECT_FALSE(log.should_log(Level::DEBUG));
+  EXPECT_TRUE(log.should_log(Level::INFO));
+  EXPECT_TRUE(log.should_log(Level::CRITICAL));
+  EXPECT_FALSE(log.should_log(Level::OFF));
 }
 
 TEST(Log, ConsoleRoutingAndDisable) {
-  logger_options options;
-  options.pattern = "%v";
-  options.console.color = color_mode::never;
-  captured_stream standard_output{true};
-  captured_stream standard_error{false};
-  logger_type log{options};
+  logger_options_t options;
+  options.pattern_ = "%v";
+  options.console_.color_ = ColorMode::NEVER;
+  CapturedStream standard_output{true};
+  CapturedStream standard_error{false};
+  LoggerType log{options};
   log.info("stderr {}", 1);
   log.flush();
-  options.console.stream = console_stream::standard_output;
+  options.console_.stream_ = ConsoleStream::STANDARD_OUTPUT;
   log.configure(options);
   log.warn("stdout {}", 2);
-  options.console.enabled = false;
+  options.console_.enabled_ = false;
   log.configure(options);
   log.error("disabled");
   log.flush();
@@ -126,23 +221,23 @@ TEST(Log, ConsoleRoutingAndDisable) {
 }
 
 TEST(Log, DestinationsHaveIndependentLevelFilters) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   auto options = file_configuration(directory.path() / "all.log");
-  options.console.enabled = true;
-  options.console.color = color_mode::never;
-  options.console.min_level = level::error;
-  options.files.front().min_level = level::debug;
-  options.files.push_back(
-      file_options{.path = directory.path() / "warnings.log", .min_level = level::warn});
-  captured_stream standard_error{false};
-  logger_type log{options};
+  options.console_.enabled_ = true;
+  options.console_.color_ = ColorMode::NEVER;
+  options.console_.min_level_ = Level::ERR;
+  options.files_.front().min_level_ = Level::DEBUG;
+  options.files_.push_back(
+      file_options_t{.path_ = directory.path() / "warnings.log", .min_level_ = Level::WARN});
+  CapturedStream standard_error{false};
+  LoggerType log{options};
   log.trace("trace");
   log.debug("debug");
   log.info("info");
   log.warn("warn");
   log.error("error");
   log.critical("critical");
-  log.log(level::off, "off");
+  log.log(Level::OFF, "off");
   log.flush();
   const auto console = standard_error.finish();
   const auto eol = std::string{line_ending};
@@ -154,17 +249,17 @@ TEST(Log, DestinationsHaveIndependentLevelFilters) {
 }
 
 TEST(Log, PatternFormattingAndRawMessages) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "format.log";
   auto options = file_configuration(path);
-  options.name = "worker";
-  options.pattern = "%n|%l|%v";
-  logger_type log{options};
+  options.name_ = "worker";
+  options.pattern_ = "%n|%l|%v";
+  LoggerType log{options};
   log.info("value={:04x}", 42);
   log.warn(std::string_view{"literal {}"});
-  log.log(level::error, std::string_view{"a\0b", 3});
+  log.log(Level::ERR, std::string_view{"a\0b", 3});
   log.set_pattern("[%l] %v");
-  log.log(level::debug, "{} + {}", 2, 3);
+  log.log(Level::DEBUG, "{} + {}", 2, 3);
   log.flush();
   const auto eol = std::string{line_ending};
   const auto expected = "worker|info|value=002a" + eol + "worker|warning|literal {}" + eol
@@ -173,28 +268,28 @@ TEST(Log, PatternFormattingAndRawMessages) {
 }
 
 TEST(Log, DisabledMessagesDoNotInvokeCustomFormatter) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "formatter.log";
   auto options = file_configuration(path);
-  options.min_level = level::info;
-  logger_type log{options};
+  options.min_level_ = Level::INFO;
+  LoggerType log{options};
   int calls{};
-  EXPECT_NO_THROW(log.debug("{}", log_test::observed_value{7, &calls, true}));
+  EXPECT_NO_THROW(log.debug("{}", log_test::observed_value_t{7, &calls, true}));
   EXPECT_EQ(calls, 0);
-  log.info("{:04}", log_test::observed_value{7, &calls});
+  log.info("{:04}", log_test::observed_value_t{7, &calls});
   EXPECT_EQ(calls, 1);
-  EXPECT_THROW(log.error("{}", log_test::observed_value{9, &calls, true}), std::format_error);
+  EXPECT_THROW(log.error("{}", log_test::observed_value_t{9, &calls, true}), std::format_error);
   EXPECT_EQ(calls, 2);
-  log.set_level(level::off);
-  EXPECT_FALSE(log.should_log(level::critical));
-  EXPECT_NO_THROW(log.critical("{}", log_test::observed_value{1, &calls, true}));
+  log.set_level(Level::OFF);
+  EXPECT_FALSE(log.should_log(Level::CRITICAL));
+  EXPECT_NO_THROW(log.critical("{}", log_test::observed_value_t{1, &calls, true}));
   EXPECT_EQ(calls, 2);
   log.flush();
   EXPECT_EQ(read_file(path), "0007" + std::string{line_ending});
 }
 
 TEST(Log, FileAppendAndTruncate) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "file.log";
   const auto eol = std::string{line_ending};
   {
@@ -203,14 +298,14 @@ TEST(Log, FileAppendAndTruncate) {
   }
   auto options = file_configuration(path);
   {
-    logger_type log{options};
+    LoggerType log{options};
     log.info("appended");
     log.flush();
     EXPECT_EQ(read_file(path), "existing" + eol + "appended" + eol);
   }
-  options.files.front().truncate = true;
+  options.files_.front().truncate_ = true;
   {
-    logger_type log{options};
+    LoggerType log{options};
     log.info("replacement");
     log.flush();
     EXPECT_EQ(read_file(path), "replacement" + eol);
@@ -218,14 +313,14 @@ TEST(Log, FileAppendAndTruncate) {
 }
 
 TEST(Log, ReconfigurationFlushesEarlierRecordsBeforeOpeningTheSameFile) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "reconfigured.log";
   auto options = file_configuration(path);
-  options.flush_level = level::off;
-  options.pattern = "old:%v";
-  logger_type log{options};
+  options.flush_level_ = Level::OFF;
+  options.pattern_ = "old:%v";
+  LoggerType log{options};
   log.info("first");
-  options.pattern = "new:%v";
+  options.pattern_ = "new:%v";
   log.configure(options);
   log.info("second");
   log.flush();
@@ -234,13 +329,13 @@ TEST(Log, ReconfigurationFlushesEarlierRecordsBeforeOpeningTheSameFile) {
 }
 
 TEST(Log, FileRotationLimitsRetainedFiles) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "rotating.log";
   auto options = file_configuration(path);
-  options.files.front().max_size = 80;
-  options.files.front().max_files = 2;
+  options.files_.front().max_size_ = 80;
+  options.files_.front().max_files_ = 2;
   {
-    logger_type log{options};
+    LoggerType log{options};
     for (int index = 0; index != 20; ++index)
       log.info("record {:02}: abcdefghijklmnop", index);
     log.flush();
@@ -258,47 +353,47 @@ TEST(Log, FileRotationLimitsRetainedFiles) {
 }
 
 TEST(Log, FlushThresholdMakesEarlierRecordsVisible) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "flush.log";
-  logger_type log{file_configuration(path)};
+  LoggerType log{file_configuration(path)};
   log.info("buffered");
   log.warn("warning");
   const auto eol = std::string{line_ending};
   EXPECT_EQ(read_file(path), "buffered" + eol + "warning" + eol);
-  log.flush_on(level::critical);
-  EXPECT_EQ(log.get_flush_level(), level::critical);
+  log.flush_on(Level::CRITICAL);
+  EXPECT_EQ(log.get_flush_level(), Level::CRITICAL);
   log.error("error");
   log.critical("critical");
   EXPECT_EQ(read_file(path), "buffered" + eol + "warning" + eol + "error" + eol + "critical" + eol);
 }
 
 TEST(Log, FailedConfigurationPreservesPreviousLogger) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "previous.log";
   auto options = file_configuration(path);
-  options.name = "previous";
-  options.min_level = level::warn;
-  options.pattern = "%n:%v";
-  logger_type log{options};
+  options.name_ = "previous";
+  options.min_level_ = Level::WARN;
+  options.pattern_ = "%n:%v";
+  LoggerType log{options};
   auto invalid = options;
-  invalid.name = "replacement";
-  invalid.min_level = level::trace;
-  invalid.flush_level = level::critical;
-  invalid.pattern = "new:%v";
-  invalid.files.front().path = directory.path();
-  EXPECT_THROW(log.configure(invalid), logging_error);
-  EXPECT_THROW((logger_type{invalid}), logging_error);
+  invalid.name_ = "replacement";
+  invalid.min_level_ = Level::TRACE;
+  invalid.flush_level_ = Level::CRITICAL;
+  invalid.pattern_ = "new:%v";
+  invalid.files_.front().path_ = directory.path();
+  EXPECT_THROW(log.configure(invalid), LoggingError);
+  EXPECT_THROW((LoggerType{invalid}), LoggingError);
   auto invalid_rotation = options;
-  invalid_rotation.files.front().max_size = 80;
-  invalid_rotation.files.front().truncate = true;
-  EXPECT_THROW(log.configure(invalid_rotation), logging_error);
+  invalid_rotation.files_.front().max_size_ = 80;
+  invalid_rotation.files_.front().truncate_ = true;
+  EXPECT_THROW(log.configure(invalid_rotation), LoggingError);
   auto invalid_path = options;
-  invalid_path.files.front().path = directory.path() / std::string{"bad\0path", 8};
-  EXPECT_THROW(log.configure(invalid_path), logging_error);
+  invalid_path.files_.front().path_ = directory.path() / std::string{"bad\0path", 8};
+  EXPECT_THROW(log.configure(invalid_path), LoggingError);
   EXPECT_FALSE(std::filesystem::exists(directory.path() / "bad"));
   EXPECT_EQ(log.name(), "previous");
-  EXPECT_EQ(log.get_level(), level::warn);
-  EXPECT_EQ(log.get_flush_level(), level::warn);
+  EXPECT_EQ(log.get_level(), Level::WARN);
+  EXPECT_EQ(log.get_flush_level(), Level::WARN);
   log.info("filtered");
   log.error("still usable");
   log.flush();
@@ -306,12 +401,12 @@ TEST(Log, FailedConfigurationPreservesPreviousLogger) {
 }
 
 TEST(Log, ConcurrentWritesAndConfigurationKeepWholeRecords) {
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "concurrent.log";
   auto options = file_configuration(path);
-  options.pattern = "a:%v";
-  options.flush_level = level::off;
-  logger_type log{options};
+  options.pattern_ = "a:%v";
+  options.flush_level_ = Level::OFF;
+  LoggerType log{options};
   std::latch start{1};
   std::atomic<unsigned> failures{};
   {
@@ -329,7 +424,7 @@ TEST(Log, ConcurrentWritesAndConfigurationKeepWholeRecords) {
     }
     start.count_down();
     for (int iteration = 0; iteration != 25; ++iteration) {
-      options.pattern = iteration % 2 == 0 ? "a:%v" : "b:%v";
+      options.pattern_ = iteration % 2 == 0 ? "a:%v" : "b:%v";
       EXPECT_NO_THROW(log.configure(options));
     }
   }
@@ -363,7 +458,7 @@ TEST(Log, ConcurrentWritesAndConfigurationKeepWholeRecords) {
 }
 
 TEST(Log, DefaultLoggerIsOneLocalStaticObjectAndFreeFunctionsForward) {
-  std::array<logger_type*, 8> instances{};
+  std::array<LoggerType*, 8> instances{};
   {
     std::vector<std::jthread> threads;
     for (std::size_t index = 0; index != instances.size(); ++index)
@@ -371,30 +466,31 @@ TEST(Log, DefaultLoggerIsOneLocalStaticObjectAndFreeFunctionsForward) {
   }
   for (const auto* instance : instances)
     EXPECT_EQ(instance, &logger());
-  temporary_directory directory;
+  TemporaryDirectory directory;
   const auto path = directory.path() / "default.log";
 
-  struct reset_default {
-    ~reset_default() { configure(logger_options{}); }
+  class ResetDefault {
+   public:
+    ~ResetDefault() { configure(logger_options_t{}); }
   } reset;
 
   configure(file_configuration(path));
-  set_level(level::debug);
-  EXPECT_EQ(get_level(), level::debug);
-  EXPECT_EQ(logger().get_level(), level::debug);
-  EXPECT_TRUE(should_log(level::debug));
-  EXPECT_FALSE(should_log(level::trace));
+  set_level(Level::DEBUG);
+  EXPECT_EQ(get_level(), Level::DEBUG);
+  EXPECT_EQ(logger().get_level(), Level::DEBUG);
+  EXPECT_TRUE(should_log(Level::DEBUG));
+  EXPECT_FALSE(should_log(Level::TRACE));
   set_pattern("%l:%v");
-  flush_on(level::error);
-  EXPECT_EQ(get_flush_level(), level::error);
+  flush_on(Level::ERR);
+  EXPECT_EQ(get_flush_level(), Level::ERR);
   trace("filtered");
   debug("{}", 1);
   info("{}", 2);
   warn("{}", 3);
   error("{}", 4);
   critical("{}", 5);
-  log(level::info, std::string_view{"raw {}"});
-  log(level::info, "checked {}", 6);
+  log(Level::INFO, std::string_view{"raw {}"});
+  log(Level::INFO, "checked {}", 6);
   flush();
   const auto eol = std::string{line_ending};
   EXPECT_EQ(read_file(path),

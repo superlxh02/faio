@@ -11,27 +11,27 @@
 
 namespace faio::process::detail::execution_adapter {
 /** @brief 为进程操作持有所属 execution 任务图的租约。 */
-class operation_scope {
+class OperationScope {
  public:
   /** @brief 在操作接纳前捕获所属图，未绑定 execution 图时保持空租约。 */
   void capture() noexcept {
     if (auto* host = ::faio::detail::current_external_host();
-        host && ::faio::detail::current_task_context().external_scope.valid())
-      root_ = host->lease(::faio::detail::current_task_context().external_scope);
+        host && ::faio::detail::current_task_context().external_scope_.valid())
+      root_ = host->lease(::faio::detail::current_task_context().external_scope_);
   }
 
   /** @brief 在整个等待期间持有子任务责任，返回后外部图才可完成排空。 */
-  auto acquire_child() const noexcept -> ::faio::detail::external_child_lease {
-    return ::faio::detail::external_child_lease{root_};
+  auto acquire_child() const noexcept -> ::faio::detail::ExternalChildLease {
+    return ::faio::detail::ExternalChildLease{root_};
   }
 
   /** @brief 在完成事件通知结束前保持租约，避免接收器过早销毁任务图。 */
-  auto start_publisher() const noexcept -> ::faio::detail::external_publisher_guard {
-    return ::faio::detail::external_publisher_guard{root_};
+  auto start_publisher() const noexcept -> ::faio::detail::ExternalPublisherGuard {
+    return ::faio::detail::ExternalPublisherGuard{root_};
   }
 
  private:
-  ::faio::detail::external_root_handle root_;
+  ::faio::detail::ExternalRootHandle root_;
 };
 }  // namespace faio::process::detail::execution_adapter
 #endif

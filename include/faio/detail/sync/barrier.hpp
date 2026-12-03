@@ -16,59 +16,61 @@
 
 namespace faio::sync {
 /** @brief 可重复使用的 N 方屏障。最后到达的参与者切换到下一轮，并批量唤醒本轮等待者。 */
-template <class S = default_scheduler>
-class basic_barrier {
+template <class S = DefaultScheduler>
+class BasicBarrier {
  public:
   /** @brief 构造协程屏障。 */
-  explicit basic_barrier(std::ptrdiff_t participants)
+  explicit BasicBarrier(std::ptrdiff_t participants)
       : participants_(participants), remaining_(participants) {
     if (participants <= 0)
       throw std::invalid_argument("barrier 参与者必须大于零");
   }
 
   /** @brief 禁止复制构造协程屏障。 */
-  basic_barrier(const basic_barrier&) = delete;
+  BasicBarrier(const BasicBarrier&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  basic_barrier& operator=(const basic_barrier&) = delete;
+  BasicBarrier& operator=(const BasicBarrier&) = delete;
 
   /** @brief 屏障等待器。 */
-  struct awaiter {
-    basic_barrier& self;             /**< 借用所属屏障；屏障在回调或等待期间不得移动或销毁。 */
-    detail::basic_wait_node<S> node; /**< 内嵌的屏障等待节点，从入队到完成交接期间不得移动。 */
+  class Awaiter {
+   public:
+    BasicBarrier& self_;            /**< 借用所属屏障；屏障在回调或等待期间不得移动或销毁。 */
+    detail::BasicWaitNode<S> node_; /**< 内嵌的屏障等待节点，从入队到完成交接期间不得移动。 */
 
     /** @brief 协作取消回调。 */
-    struct cancel_callback {
-      basic_barrier* self; /**< 借用所属屏障；屏障在回调或等待期间不得移动或销毁。 */
-      detail::basic_wait_node<S>*
-          node; /**< 借用正在等待的帧内节点，回调注销与完成交接前必须保持有效。 */
+    class cancel_callback {
+     public:
+      BasicBarrier* self_; /**< 借用所属屏障；屏障在回调或等待期间不得移动或销毁。 */
+      detail::BasicWaitNode<S>*
+          node_; /**< 借用正在等待的帧内节点，回调注销与完成交接前必须保持有效。 */
 
       void operator()() const noexcept {
-        detail::basic_wait_node<S>* others{};
+        detail::BasicWaitNode<S>* others{};
         {
-          std::lock_guard lock(self->mutex_);
-          if (!node->queued)
+          std::lock_guard lock(self_->mutex_);
+          if (!node_->queued_)
             return;
-          self->waiters_.remove(node);
-          self->broken_ = true;
-          others = self->waiters_.take_all();
+          self_->waiters_.remove(node_);
+          self_->broken_ = true;
+          others = self_->waiters_.take_all();
         }
-        node->cancel();
+        node_->cancel();
         detail::cancel_all(others);
       }
     };
 
     std::optional<std::stop_callback<cancel_callback>>
-        callback; /**< 按需就地保存的停止回调，析构时注销并等待在途回调结束。 */
+        callback_; /**< 按需就地保存的停止回调，析构时注销并等待在途回调结束。 */
 
     /** @brief 构造屏障等待器。 */
-    explicit awaiter(basic_barrier& value) : self(value) {}
+    explicit Awaiter(BasicBarrier& value) : self_(value) {}
 
     /** @brief 移动屏障等待器。 */
-    awaiter(awaiter&& other) noexcept : self(other.self), node(std::move(other.node)) {}
+    Awaiter(Awaiter&& other) noexcept : self_(other.self_), node_(std::move(other.node_)) {}
 
     /** @brief 禁止复制屏障等待器。 */
-    awaiter(const awaiter&) = delete;
+    Awaiter(const Awaiter&) = delete;
 
     /** @brief 检查等待条件是否已满足；返回 true 时，编译器跳过挂起登记。 */
     bool await_ready() const noexcept { return false; }
@@ -77,26 +79,26 @@ class basic_barrier {
     template <class Promise>
       requires detail::matching_wait_scheduler<S, Promise>
     bool await_suspend(std::coroutine_handle<Promise> h) {
-      node.capture(h);
-      detail::basic_wait_node<S>* nodes{};
+      node_.capture(h);
+      detail::BasicWaitNode<S>* nodes{};
       bool registered = false;
       {
-        std::lock_guard lock(self.mutex_);
-        if (self.broken_)
-          throw operation_cancelled{};
-        if (--self.remaining_ == 0) {
-          self.remaining_ = self.participants_;
-          nodes = self.waiters_.take_all();
+        std::lock_guard lock(self_.mutex_);
+        if (self_.broken_)
+          throw OperationCancelled{};
+        if (--self_.remaining_ == 0) {
+          self_.remaining_ = self_.participants_;
+          nodes = self_.waiters_.take_all();
         } else {
-          self.waiters_.push(&node);
+          self_.waiters_.push(&node_);
           registered = true;
         }
       }
       if (registered) {
-        auto token = ::faio::detail::current_task_context().stop_token;
+        auto token = ::faio::detail::current_task_context().stop_token_;
         if (token.stop_possible())
-          callback.emplace(token, cancel_callback{&self, &node});
-        return node.try_suspend();
+          callback_.emplace(token, cancel_callback{&self_, &node_});
+        return node_.try_suspend();
       }
       detail::wake_all(nodes);
       return false;
@@ -104,23 +106,23 @@ class basic_barrier {
 
     /** @brief 等待结束后检查取消状态。 */
     void await_resume() const {
-      if (node.cancelled())
-        throw operation_cancelled{};
+      if (node_.cancelled())
+        throw OperationCancelled{};
     }
   };
 
   /** @brief 登记本轮到达并等待全部参与者，取消时按屏障破坏协议处理。 */
-  awaiter arrive_and_wait() noexcept { return awaiter{*this}; }
+  Awaiter arrive_and_wait() noexcept { return Awaiter{*this}; }
 
  private:
   std::mutex mutex_;                  /**< 串行保护屏障状态；调度和用户回调须在锁外执行。 */
   const std::ptrdiff_t participants_; /**< 屏障每一轮必须到达的固定参与者数量。 */
   std::ptrdiff_t remaining_;          /**< 当前轮尚未到达的参与人数，由屏障内部锁保护。 */
   bool broken_{};                     /**< 屏障是否因取消等原因被打破，等待者据此报告失败。 */
-  detail::basic_wait_queue<S>
+  detail::BasicWaitQueue<S>
       waiters_; /**< 不拥有节点的侵入式等待队列，节点由各等待者的协程帧保存。 */
 };
 
-using barrier = basic_barrier<>;
+using Barrier = BasicBarrier<>;
 }  // namespace faio::sync
 #endif

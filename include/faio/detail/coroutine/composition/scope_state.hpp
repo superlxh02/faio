@@ -25,47 +25,48 @@ namespace faio::detail {
  * 所有子任务只借用该状态；scope 排空子任务后才允许销毁这块存储。
  */
 template <class S>
-struct basic_scope_state
+class BasicScopeState
 #if defined(FAIO_EXPERIMENTAL_HAS_EXECUTION) && FAIO_EXPERIMENTAL_HAS_EXECUTION
-    : execution_scope_context
+    : public execution_scope_context_t
 #endif
 {
-  basic_scope_state(scheduler_ref_for<S> target, task_tracker* outer, std::stop_token parent_stop)
-      : scheduler(target), tracker(outer) {
-    if (cancellation_policy == cancellation_error_policy::NORMAL_IF_STOP_REQUESTED
-        || current_task_context().cancellation_owner) {
-      cancellation_owner = std::make_shared<cancellation_state>(
-          parent_stop, current_task_context().cancellation_owner);
-      stop = cancellation_owner->source;
+ public:
+  BasicScopeState(SchedulerRefFor<S> target, TaskTracker* outer, std::stop_token parent_stop)
+      : scheduler_(target), tracker_(outer) {
+    if (cancellation_policy_ == CancellationErrorPolicy::NORMAL_IF_STOP_REQUESTED
+        || current_task_context().cancellation_owner_) {
+      cancellation_owner_ = std::make_shared<CancellationState>(
+          parent_stop, current_task_context().cancellation_owner_);
+      stop_ = cancellation_owner_->source_;
     }
   }
 
-  scheduler_ref_for<S> scheduler;
-  ::faio::detail::task_tracker* tracker;
-  task_lifetime_ref lifetime{current_task_lifetime()};
-  cancellation_error_policy cancellation_policy{current_task_context().cancellation_policy};
-  std::shared_ptr<cancellation_state> cancellation_owner;
-  std::stop_source stop;
-  std::atomic<std::size_t> remaining{1};
-  ::faio::detail::basic_completion_event<S> completion;
-  std::mutex error_mutex;
-  std::exception_ptr first_error;
+  SchedulerRefFor<S> scheduler_;
+  ::faio::detail::TaskTracker* tracker_;
+  TaskLifetimeRef lifetime_{current_task_lifetime()};
+  CancellationErrorPolicy cancellation_policy_{current_task_context().cancellation_policy_};
+  std::shared_ptr<CancellationState> cancellation_owner_;
+  std::stop_source stop_;
+  std::atomic<std::size_t> remaining_{1};
+  ::faio::detail::BasicCompletionEvent<S> completion_;
+  std::mutex error_mutex_;
+  std::exception_ptr first_error_;
 
   void fail(std::exception_ptr error) {
     {
-      std::lock_guard lock(error_mutex);
-      if (!first_error)
-        first_error = std::move(error);
+      std::lock_guard lock(error_mutex_);
+      if (!first_error_)
+        first_error_ = std::move(error);
     }
-    stop.request_stop();
+    stop_.request_stop();
   }
 
   void done() {
-    if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1)
-      completion.notify();
+    if (remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+      completion_.notify();
   }
 };
 
-using scope_state = basic_scope_state<default_scheduler>;
+using ScopeState = BasicScopeState<DefaultScheduler>;
 
 }  // namespace faio::detail

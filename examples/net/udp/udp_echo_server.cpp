@@ -11,8 +11,8 @@
 
 namespace {
 /** @brief 直接绑定字符串地址，每次接收和回显一个完整数据报。 */
-faio::task<int> serve(std::string address) {
-  auto socket = faio::net::udp_socket::bind(address);
+faio::Task<int> serve(std::string address) {
+  auto socket = faio::net::UdpSocket::bind(address);
   if (!socket) {
     faio::log::logger().error("绑定 {} 失败：{}", address, socket.error().message());
     co_return 1;

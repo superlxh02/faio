@@ -10,6 +10,8 @@
 #include "faio/detail/io/awaiter/write.hpp"
 #include "faio/detail/io/awaiter/ready.hpp"
 #include "faio/detail/io/base/buffer.hpp"
+#include "faio/detail/io/core/direction_lease.hpp"
+#include "faio/detail/io/traits/reserved_transfer.hpp"
 #include "faio/detail/net/base/socket.hpp"
 #include <cstdint>
 #include <limits>
@@ -18,16 +20,16 @@
 #include <sys/stat.h>
 
 namespace faio::net::unix::pipe {
-using owned_native_fd = ::faio::net::detail::owned_native_socket;
+using OwnedNativeFd = ::faio::net::detail::OwnedNativeSocket;
 
 namespace detail {
-using socket = ::faio::net::detail::socket;
+using Socket = ::faio::net::detail::Socket;
 
 /**
  *  @brief 导入只接受正确访问方向的 FIFO/匿名管道，拒绝可能阻塞 reactor
  * 的普通文件。
  */
-inline auto validate(int fd, bool write_side) -> expected<void> {
+inline auto validate(int fd, bool write_side) -> Expected<void> {
   struct stat information{};
   if (::fstat(fd, &information) < 0)
     return std::unexpected{make_error(errno)};
@@ -43,28 +45,36 @@ inline auto validate(int fd, bool write_side) -> expected<void> {
 }
 
 /** @brief 设置管道所需的非阻塞及禁止继承标志。 */
-inline auto prepare(int fd) -> expected<void> {
+inline auto prepare(int fd) -> Expected<void> {
   return ::faio::net::detail::prepare_native_pipe(fd);
 }
 }  // namespace detail
 
 /**  @brief 非阻塞 Unix pipe/FIFO 发送端。写端关闭以后对端在排空数据后读到 EOF。 */
-class sender {
+class Sender {
  public:
+  template <class Self>
+    requires std::same_as<std::remove_cvref_t<Self>, Sender>
+  friend auto reserved_transfer(io::detail::reserved_write_all_t,
+                                Self& sender,
+                                std::span<const char> buffer) {
+    return static_cast<const Sender&>(sender).write_all(buffer);
+  }
+
   /** @brief 接管管道写端及所属 IO 上下文。 */
-  explicit sender(detail::socket socket) : socket_{std::move(socket)} {}
+  explicit Sender(detail::Socket socket) : socket_{std::move(socket)} {}
 
   /** @brief 接管源对象的状态和资源租约。 */
-  sender(sender&&) noexcept = default;
+  Sender(Sender&&) noexcept = default;
 
   /** @brief 移动赋值资源及状态。 */
-  sender& operator=(sender&&) noexcept = default;
+  Sender& operator=(Sender&&) noexcept = default;
 
   /** @brief 禁止复制此对象。 */
-  sender(const sender&) = delete;
+  Sender(const Sender&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  sender& operator=(const sender&) = delete;
+  Sender& operator=(const Sender&) = delete;
 
   /** @brief 读取原生句柄值，不转移关闭责任。 */
   [[nodiscard]] auto fd() const noexcept -> int { return socket_.fd(); }
@@ -79,7 +89,7 @@ class sender {
   [[nodiscard]] auto context() const noexcept { return socket_.context(); }
 
   /** @brief 等待 socket 或管道可写，不执行实际写入。 */
-  auto writable() const noexcept { return io::ready(resource(), io::interest::WRITABLE); }
+  auto writable() const noexcept { return io::ready(resource(), io::Interest::WRITABLE); }
 
   /** @brief 写入一段字节并返回本次实际写入数量。 */
   auto write(std::span<const char> buffer) const noexcept {
@@ -89,39 +99,39 @@ class sender {
   }
 
   /** @brief 写入一段字节并返回本次实际写入数量。 */
-  auto write(io::borrowed_const_buffer buffer) const noexcept { return write(buffer.bytes); }
+  auto write(io::BorrowedConstBuffer buffer) const noexcept { return write(buffer.bytes_); }
 
   /** @brief 写入一段字节并返回本次实际写入数量。 */
-  auto write(io::io_buffer buffer) const -> task<expected<io::io_transfer>> {
+  auto write(io::IoBuffer buffer) const -> Task<Expected<io::io_transfer_t>> {
     return write_owned(resource(), std::move(buffer));
   }
 
   /**  @brief 完整写入；大于 PIPE_BUF 的消息不承诺多写者之间的原子性。 */
-  auto write_all(std::span<const char> buffer) const -> task<expected<void>> {
+  auto write_all(std::span<const char> buffer) const -> Task<Expected<void>> {
     return write_all_impl(resource(), buffer);
   }
 
   /** @brief 完成刷新；管道发送端没有用户态写缓存。 */
-  auto flush() const -> task<expected<void>> { co_return expected<void>{}; }
+  auto flush() const -> Task<Expected<void>> { co_return Expected<void>{}; }
 
   /** @brief 异步关闭共享管道端点，等待在途操作安全结束。 */
   auto close() noexcept { return socket_.close(); }
 
   /** @brief 把原生句柄及关闭责任转出，源包装随后不再拥有该句柄。 */
-  [[nodiscard]] auto into_native() -> expected<owned_native_fd> { return socket_.into_native(); }
+  [[nodiscard]] auto into_native() -> Expected<OwnedNativeFd> { return socket_.into_native(); }
 
   /** @brief 接管显式传入的原生句柄，按平台规则建立资源包装。 */
-  [[nodiscard]] static auto from_native(io::io_context context, owned_native_fd native)
-      -> expected<sender> {
+  [[nodiscard]] static auto from_native(io::IoContext context, OwnedNativeFd native)
+      -> Expected<Sender> {
     if (auto result = detail::validate(native.get(), true); !result)
       return std::unexpected{result.error()};
     if (auto result = detail::prepare(native.get()); !result)
       return std::unexpected{result.error()};
-    auto socket = detail::socket::adopt_checked(native.get(), std::move(context));
+    auto socket = detail::Socket::adopt_checked(native.get(), std::move(context));
     if (!socket)
       return std::unexpected{socket.error()};
     (void)native.release();
-    return sender{std::move(*socket)};
+    return Sender{std::move(*socket)};
   }
 
   /**
@@ -129,21 +139,21 @@ class sender {
    * @details io_uring 使用原生 OPENAT SQE/CQE；epoll/kqueue 的文件打开由
    *          通用 IO 引擎交给文件服务，网络层不额外创建辅助线程任务。
    */
-  static auto open(io::io_context context, std::string path) -> task<expected<sender>> {
+  static auto open(io::IoContext context, std::string path) -> Task<Expected<Sender>> {
     if (path.find('\0') != std::string::npos)
       co_return std::unexpected{make_error(EINVAL)};
     auto descriptor =
         co_await io::open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC).with_context(context);
     if (!descriptor)
       co_return std::unexpected{descriptor.error()};
-    owned_native_fd native{*descriptor};
+    OwnedNativeFd native{*descriptor};
     co_return from_native(std::move(context), std::move(native));
   }
 
  private:
   /**  @brief 创建 task 时按值保存资源，延迟启动不再依赖 Sender 对象地址。 */
-  static auto write_owned(std::shared_ptr<io::detail::resource_state> lease, io::io_buffer buffer)
-      -> task<expected<io::io_transfer>> {
+  static auto write_owned(std::shared_ptr<io::detail::ResourceState> lease, io::IoBuffer buffer)
+      -> Task<Expected<io::io_transfer_t>> {
     auto result = co_await io::write(std::move(lease),
                                      buffer.data(),
                                      buffer.size(),
@@ -151,59 +161,71 @@ class sender {
                       .empty_success();
     if (!result)
       co_return std::unexpected{result.error()};
-    co_return io::io_transfer{std::move(buffer), *result};
+    co_return io::io_transfer_t{std::move(buffer), *result};
   }
 
   /** @brief 在持有写方向身份期间循环完成全部字节写入。 */
-  static auto write_all_impl(std::shared_ptr<io::detail::resource_state> lease,
-                             std::span<const char> buffer) -> task<expected<void>> {
+  static auto write_all_impl(std::shared_ptr<io::detail::ResourceState> lease,
+                             std::span<const char> buffer) -> Task<Expected<void>> {
     if (buffer.empty())
-      co_return expected<void>{};
+      co_return Expected<void>{};
     char owner_identity{};
-    auto reservation =
-        io::detail::reserve_direction(lease, io::interest::WRITABLE, &owner_identity);
-    if (!reservation)
-      co_return std::unexpected{reservation.error()};
+    if (!lease)
+      co_return std::unexpected{make_error(EBADF)};
+    io::detail::BorrowedDirectionLease reservation{*lease, io::Interest::WRITABLE, &owner_identity};
     std::size_t completed{};
+    bool first_operation = true;
     while (!buffer.empty()) {
-      auto result =
-          co_await io::write(
-              lease, buffer.data(), buffer.size(), std::numeric_limits<std::uint64_t>::max())
-              .reservation(&owner_identity)
-              .empty_success();
+      auto operation =
+          io::write(lease, buffer.data(), buffer.size(), std::numeric_limits<std::uint64_t>::max());
+      if (first_operation) {
+        operation.establish_reservation(&owner_identity);
+        first_operation = false;
+      } else
+        operation.reservation(&owner_identity);
+      operation.empty_success();
+      auto result = co_await operation;
       if (!result)
         co_return std::unexpected{
             result.error().with_progress(completed + result.error().progress())};
       if (!*result)
         co_return std::unexpected{
-            ::faio::error{::faio::error::WRITE_ZERO, completed, error_domain::FAIO}};
+            ::faio::Error{::faio::Error::WRITE_ZERO, completed, ErrorDomain::FAIO}};
       completed += *result;
       buffer = buffer.subspan(*result);
       co_await this_coro::yield_if_needed();
     }
-    co_return expected<void>{};
+    co_return Expected<void>{};
   }
 
-  detail::socket socket_; /**< 持有底层管道包装，在挂起期间保持原生资源身份有效。 */
+  detail::Socket socket_; /**< 持有底层管道包装，在挂起期间保持原生资源身份有效。 */
 };
 
 /**  @brief 非阻塞 Unix pipe/FIFO 接收端；使用 read 而非 socket recv。 */
-class receiver {
+class Receiver {
  public:
+  template <class Self>
+    requires std::same_as<std::remove_cvref_t<Self>, Receiver>
+  friend auto reserved_transfer(io::detail::reserved_read_exact_t,
+                                Self& receiver,
+                                std::span<char> buffer) {
+    return static_cast<const Receiver&>(receiver).read_exact(buffer);
+  }
+
   /** @brief 接管管道读端及所属 IO 上下文。 */
-  explicit receiver(detail::socket socket) : socket_{std::move(socket)} {}
+  explicit Receiver(detail::Socket socket) : socket_{std::move(socket)} {}
 
   /** @brief 接管源对象的状态和资源租约。 */
-  receiver(receiver&&) noexcept = default;
+  Receiver(Receiver&&) noexcept = default;
 
   /** @brief 移动赋值资源及状态。 */
-  receiver& operator=(receiver&&) noexcept = default;
+  Receiver& operator=(Receiver&&) noexcept = default;
 
   /** @brief 禁止复制此对象。 */
-  receiver(const receiver&) = delete;
+  Receiver(const Receiver&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  receiver& operator=(const receiver&) = delete;
+  Receiver& operator=(const Receiver&) = delete;
 
   /** @brief 读取原生句柄值，不转移关闭责任。 */
   [[nodiscard]] auto fd() const noexcept -> int { return socket_.fd(); }
@@ -218,7 +240,7 @@ class receiver {
   [[nodiscard]] auto context() const noexcept { return socket_.context(); }
 
   /** @brief 等待 socket 或管道可读，不消费数据。 */
-  auto readable() const noexcept { return io::ready(resource(), io::interest::READABLE); }
+  auto readable() const noexcept { return io::ready(resource(), io::Interest::READABLE); }
 
   /** @brief 读取一段字节，非空缓冲区返回零表示 EOF。 */
   auto read(std::span<char> buffer) const noexcept {
@@ -228,15 +250,15 @@ class receiver {
   }
 
   /** @brief 读取一段字节，非空缓冲区返回零表示 EOF。 */
-  auto read(io::borrowed_buffer buffer) const noexcept { return read(buffer.bytes); }
+  auto read(io::BorrowedBuffer buffer) const noexcept { return read(buffer.bytes_); }
 
   /** @brief 读取一段字节，非空缓冲区返回零表示 EOF。 */
-  auto read(io::io_buffer buffer) const -> task<expected<io::io_transfer>> {
+  auto read(io::IoBuffer buffer) const -> Task<Expected<io::io_transfer_t>> {
     return read_owned(resource(), std::move(buffer));
   }
 
   /** @brief 循环读取，直到缓冲区填满、到达 EOF 或失败；失败时保留已完成的进度。 */
-  auto read_exact(std::span<char> buffer) const -> task<expected<void>> {
+  auto read_exact(std::span<char> buffer) const -> Task<Expected<void>> {
     return read_exact_impl(resource(), buffer);
   }
 
@@ -244,20 +266,20 @@ class receiver {
   auto close() noexcept { return socket_.close(); }
 
   /** @brief 把原生句柄及关闭责任转出，源包装随后不再拥有该句柄。 */
-  [[nodiscard]] auto into_native() -> expected<owned_native_fd> { return socket_.into_native(); }
+  [[nodiscard]] auto into_native() -> Expected<OwnedNativeFd> { return socket_.into_native(); }
 
   /** @brief 接管显式传入的原生句柄，按平台规则建立资源包装。 */
-  [[nodiscard]] static auto from_native(io::io_context context, owned_native_fd native)
-      -> expected<receiver> {
+  [[nodiscard]] static auto from_native(io::IoContext context, OwnedNativeFd native)
+      -> Expected<Receiver> {
     if (auto result = detail::validate(native.get(), false); !result)
       return std::unexpected{result.error()};
     if (auto result = detail::prepare(native.get()); !result)
       return std::unexpected{result.error()};
-    auto socket = detail::socket::adopt_checked(native.get(), std::move(context));
+    auto socket = detail::Socket::adopt_checked(native.get(), std::move(context));
     if (!socket)
       return std::unexpected{socket.error()};
     (void)native.release();
-    return receiver{std::move(*socket)};
+    return Receiver{std::move(*socket)};
   }
 
   /**
@@ -265,21 +287,21 @@ class receiver {
    * @details 取消与成功 CQE 竞争时，通用引擎先回收成功创建的 fd 再发布取消；
    *          接收端仅在成功结果返回后建立唯一拥有者。
    */
-  static auto open(io::io_context context, std::string path) -> task<expected<receiver>> {
+  static auto open(io::IoContext context, std::string path) -> Task<Expected<Receiver>> {
     if (path.find('\0') != std::string::npos)
       co_return std::unexpected{make_error(EINVAL)};
     auto descriptor =
         co_await io::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC).with_context(context);
     if (!descriptor)
       co_return std::unexpected{descriptor.error()};
-    owned_native_fd native{*descriptor};
+    OwnedNativeFd native{*descriptor};
     co_return from_native(std::move(context), std::move(native));
   }
 
  private:
   /**  @brief 创建 task 时按值保存资源，拥有 buffer 的初始化范围只在完成后发布。 */
-  static auto read_owned(std::shared_ptr<io::detail::resource_state> lease, io::io_buffer buffer)
-      -> task<expected<io::io_transfer>> {
+  static auto read_owned(std::shared_ptr<io::detail::ResourceState> lease, io::IoBuffer buffer)
+      -> Task<Expected<io::io_transfer_t>> {
     auto result = co_await io::read(std::move(lease),
                                     buffer.data(),
                                     buffer.capacity(),
@@ -288,53 +310,57 @@ class receiver {
     if (!result)
       co_return std::unexpected{result.error()};
     buffer.set_size(*result);
-    co_return io::io_transfer{std::move(buffer), *result};
+    co_return io::io_transfer_t{std::move(buffer), *result};
   }
 
   /** @brief 循环读取直至填满缓冲区，失败时保存已完成字节数。 */
-  static auto read_exact_impl(std::shared_ptr<io::detail::resource_state> lease,
-                              std::span<char> buffer) -> task<expected<void>> {
+  static auto read_exact_impl(std::shared_ptr<io::detail::ResourceState> lease,
+                              std::span<char> buffer) -> Task<Expected<void>> {
     if (buffer.empty())
-      co_return expected<void>{};
+      co_return Expected<void>{};
     char owner_identity{};
-    auto reservation =
-        io::detail::reserve_direction(lease, io::interest::READABLE, &owner_identity);
-    if (!reservation)
-      co_return std::unexpected{reservation.error()};
+    if (!lease)
+      co_return std::unexpected{make_error(EBADF)};
+    io::detail::BorrowedDirectionLease reservation{*lease, io::Interest::READABLE, &owner_identity};
     std::size_t completed{};
+    bool first_operation = true;
     while (!buffer.empty()) {
-      auto result =
-          co_await io::read(
-              lease, buffer.data(), buffer.size(), std::numeric_limits<std::uint64_t>::max())
-              .reservation(&owner_identity)
-              .empty_success();
+      auto operation =
+          io::read(lease, buffer.data(), buffer.size(), std::numeric_limits<std::uint64_t>::max());
+      if (first_operation) {
+        operation.establish_reservation(&owner_identity);
+        first_operation = false;
+      } else
+        operation.reservation(&owner_identity);
+      operation.empty_success();
+      auto result = co_await operation;
       if (!result)
         co_return std::unexpected{
             result.error().with_progress(completed + result.error().progress())};
       if (!*result)
         co_return std::unexpected{
-            ::faio::error{::faio::error::UNEXPECTED_EOF, completed, error_domain::FAIO}};
+            ::faio::Error{::faio::Error::UNEXPECTED_EOF, completed, ErrorDomain::FAIO}};
       completed += *result;
       buffer = buffer.subspan(*result);
       co_await this_coro::yield_if_needed();
     }
-    co_return expected<void>{};
+    co_return Expected<void>{};
   }
 
-  detail::socket socket_; /**< 持有底层管道包装，在挂起期间保持原生资源身份有效。 */
+  detail::Socket socket_; /**< 持有底层管道包装，在挂起期间保持原生资源身份有效。 */
 };
 
 /**  @brief 创建内核匿名管道，返回发送端与接收端，不创建额外线程。 */
-[[nodiscard]] inline auto pair(io::io_context context = io::io_context::current())
-    -> expected<std::pair<sender, receiver>> {
+[[nodiscard]] inline auto pair(io::IoContext context = io::IoContext::current())
+    -> Expected<std::pair<Sender, Receiver>> {
   int descriptors[2];
   if (::faio::net::detail::create_native_pipe(descriptors) < 0)
     return std::unexpected{make_error(errno)};
-  owned_native_fd read_end{descriptors[0]}, write_end{descriptors[1]};
-  auto reader = receiver::from_native(context, std::move(read_end));
+  OwnedNativeFd read_end{descriptors[0]}, write_end{descriptors[1]};
+  auto reader = Receiver::from_native(context, std::move(read_end));
   if (!reader)
     return std::unexpected{reader.error()};
-  auto writer = sender::from_native(std::move(context), std::move(write_end));
+  auto writer = Sender::from_native(std::move(context), std::move(write_end));
   if (!writer)
     return std::unexpected{writer.error()};
   return std::pair{std::move(*writer), std::move(*reader)};

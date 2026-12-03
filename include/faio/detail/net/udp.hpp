@@ -8,10 +8,10 @@
 #include "faio/detail/net/udp/socket.hpp"
 
 namespace faio::net {
-using owned_native_socket = detail::owned_native_socket;
-using udp_socket = detail::udp_socket;
-using udp_datagram = detail::udp_datagram;
-using datagram_message = detail::datagram_message<detail::endpoint>;
-using owned_datagram = detail::owned_datagram<detail::endpoint>;
-using datagram_send = detail::datagram_send<detail::endpoint>;
+using OwnedNativeSocket = detail::OwnedNativeSocket;
+using UdpSocket = detail::UdpSocket;
+using UdpDatagram = detail::UdpDatagram;
+using datagram_message_t = detail::datagram_message_t<detail::Endpoint>;
+using owned_datagram_t = detail::owned_datagram_t<detail::Endpoint>;
+using datagram_send_t = detail::datagram_send_t<detail::Endpoint>;
 }  // namespace faio::net

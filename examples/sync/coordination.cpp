@@ -10,14 +10,14 @@
 
 namespace {
 
-using result_channel = faio::sync::mpsc<int>;
+using ResultChannel = faio::sync::Mpsc<int>;
 
 /**
  * @brief 写入两个分片的输入值，再开放一次性的启动信号。
  * @param inputs 每个分片使用各自的输入值，初始化后只读。
  * @param ready 初始计数为 1，归零后允许两个分片继续。
  */
-faio::task<void> prepare(std::array<int, 2>& inputs, faio::sync::latch& ready) {
+faio::Task<void> prepare(std::array<int, 2>& inputs, faio::sync::Latch& ready) {
   inputs = {10, 11};
   ready.count_down();
   co_return;
@@ -30,10 +30,10 @@ faio::task<void> prepare(std::array<int, 2>& inputs, faio::sync::latch& ready) {
  * @param input 当前分片使用的输入值，只有 ready 归零后才读取。
  * @param output 当前分片独立持有的发送端。
  */
-faio::task<void> produce(faio::sync::latch& ready,
-                         faio::sync::barrier& phase,
+faio::Task<void> produce(faio::sync::Latch& ready,
+                         faio::sync::Barrier& phase,
                          const int& input,
-                         result_channel::sender output) {
+                         ResultChannel::Sender output) {
   co_await ready.wait();
   for (const int factor : {1, 2}) {
     const int result = input * factor;
@@ -51,13 +51,13 @@ faio::task<void> produce(faio::sync::latch& ready,
  * @param input 移入任务的唯一接收端。
  * @return 收到的四个结果之和；通道提前关闭或收到额外结果时报告错误。
  */
-faio::task<int> consume(result_channel::receiver input) {
+faio::Task<int> consume(ResultChannel::Receiver input) {
   int count = 0;
   int total = 0;
   for (;;) {
     const auto result = co_await input.recv();
     if (!result) {
-      if (result.error().value() != faio::error::CLOSED_CHANNEL)
+      if (result.error().value() != faio::Error::CLOSED_CHANNEL)
         throw std::runtime_error("接收结果失败：" + std::string{result.error().message()});
       break;
     }
@@ -70,15 +70,15 @@ faio::task<int> consume(result_channel::receiver input) {
 }
 
 /** @brief 保持同步对象和输入存活，等待初始化、两个分片与消费者全部退出。 */
-faio::task<void> demonstrate() {
+faio::Task<void> demonstrate() {
   std::array<int, 2> inputs{};
-  faio::sync::latch ready{1};
-  faio::sync::barrier phase{2};
-  auto [sender, receiver] = result_channel::make(1);
+  faio::sync::Latch ready{1};
+  faio::sync::Barrier phase{2};
+  auto [sender, receiver] = ResultChannel::make(1);
   auto second_sender = sender;
 
   /** @brief 任一任务失败，任务组请求同组的等待者停止，并在返回前等它们退出。 */
-  auto result = co_await faio::task_group([&](faio::task_group_context& group) -> faio::task<int> {
+  auto result = co_await faio::task_group([&](faio::TaskGroupContext& group) -> faio::Task<int> {
     (void)group.spawn_observed(prepare(inputs, ready));
     /** @brief 移走局部发送端，让消费者能在两个生产者关闭后观察到通道关闭。 */
     (void)group.spawn_observed(produce(ready, phase, inputs[0], std::move(sender)));
@@ -86,7 +86,7 @@ faio::task<void> demonstrate() {
     auto collector = group.spawn_observed(consume(std::move(receiver)));
     co_return (co_await collector).value_or_throw();
   });
-  const int total = std::move(result.body).value_or_throw();
+  const int total = std::move(result.body_).value_or_throw();
   if (total != 63)
     throw std::runtime_error("两个分片的汇总结果错误");
   faio::log::logger().info("全部分片处理完毕，结果之和为 {}", total);

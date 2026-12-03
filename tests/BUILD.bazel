@@ -19,18 +19,6 @@ cc_test(
     deps = ["//:faio_module"],
 )
 
-exports_files(
-    ["modules/quickstart.cpp"],
-    visibility = ["//examples:__pkg__"],
-)
-
-cc_test(
-    name = "quickstart_module",
-    size = "small",
-    srcs = ["modules/quickstart.cpp"],
-    deps = ["//:faio_module"],
-)
-
 IMPORT_COMPONENTS = [
     "faio",
     "common",

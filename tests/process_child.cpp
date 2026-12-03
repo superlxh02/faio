@@ -3,9 +3,12 @@
  * @brief 进程单元测试使用的退出与输出程序。
  */
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <string>
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
 #endif
 
@@ -33,6 +36,22 @@ int main(int argc, char** argv) {
       done += count;
     }
     return 0;
+  }
+  if (mode == "echo") {
+#if defined(_WIN32)
+    if (::_setmode(::_fileno(stdin), _O_BINARY) == -1
+        || ::_setmode(::_fileno(stdout), _O_BINARY) == -1)
+      return 74;
+#endif
+    std::array<char, 1024> bytes{};
+    for (std::size_t done = 0; done < value;) {
+      const auto count = std::fread(
+          bytes.data(), 1, std::min(bytes.size(), static_cast<std::size_t>(value) - done), stdin);
+      if (!count || std::fwrite(bytes.data(), 1, count, stdout) != count)
+        return 74;
+      done += count;
+    }
+    return std::fflush(stdout) == 0 ? 0 : 74;
   }
   return 64;
 }

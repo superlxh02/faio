@@ -7,20 +7,20 @@
 
 namespace faio::util {
 /** @brief 禁止复制的基类。 */
-class noncopyable {
+class Noncopyable {
  public:
   /** @brief 禁止复制构造。 */
-  noncopyable(const noncopyable&) = delete;
+  Noncopyable(const Noncopyable&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  noncopyable& operator=(const noncopyable&) = delete;
+  Noncopyable& operator=(const Noncopyable&) = delete;
 
  protected:
   /** @brief 构造基类对象。 */
-  noncopyable() = default;
+  Noncopyable() = default;
 
   /** @brief 销毁基类对象。 */
-  ~noncopyable() noexcept = default;
+  ~Noncopyable() noexcept = default;
 };
 }  // namespace faio::util
 #endif

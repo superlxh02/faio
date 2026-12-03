@@ -11,24 +11,25 @@
 
 namespace faio::runtime::detail {
 /** @brief 执行图关联的阻塞任务上下文。 */
-struct blocking_task_execution {
+class BlockingTaskExecution {
+ public:
   /** @brief 构造执行图关联的阻塞任务上下文。 */
-  explicit blocking_task_execution(::faio::detail::external_work_host* owner) noexcept
-      : host(owner) {}
+  explicit BlockingTaskExecution(::faio::detail::ExternalWorkHost* owner) noexcept : host_(owner) {}
 
   /** @brief 继承父任务作用域。 */
   void inherit_scope(bool same_host) noexcept {
-    external_scope = same_host && ::faio::detail::current_task_context().external_scope.valid()
-                             && ::faio::detail::current_task_context().external_scope.host == host
-                         ? ::faio::detail::current_task_context().external_scope
-                         : ::faio::detail::external_scope_ref{};
-    external_child = external_scope.valid() ? host->acquire_child(external_scope)
-                                            : ::faio::detail::external_child_lease{};
+    external_scope_ =
+        same_host && ::faio::detail::current_task_context().external_scope_.valid()
+                && ::faio::detail::current_task_context().external_scope_.host_ == host_
+            ? ::faio::detail::current_task_context().external_scope_
+            : ::faio::detail::ExternalScopeRef{};
+    external_child_ = external_scope_.valid() ? host_->acquire_child(external_scope_)
+                                              : ::faio::detail::ExternalChildLease{};
   }
 
-  ::faio::detail::external_work_host* host;
-  ::faio::detail::external_scope_ref external_scope;
-  ::faio::detail::external_child_lease external_child;
+  ::faio::detail::ExternalWorkHost* host_;
+  ::faio::detail::ExternalScopeRef external_scope_;
+  ::faio::detail::ExternalChildLease external_child_;
 };
 }  // namespace faio::runtime::detail
 #endif

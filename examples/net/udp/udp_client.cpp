@@ -14,8 +14,8 @@
 
 namespace {
 /** @brief 每次发送一个数据报，并确认收到的内容与发送消息一致。 */
-faio::task<int> request_echo(std::string address) {
-  auto socket = faio::net::udp_socket::bind("127.0.0.1:0");
+faio::Task<int> request_echo(std::string address) {
+  auto socket = faio::net::UdpSocket::bind("127.0.0.1:0");
   if (!socket) {
     faio::log::logger().error("绑定客户端失败：{}", socket.error().message());
     co_return 1;

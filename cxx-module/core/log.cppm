@@ -12,14 +12,14 @@ export using ::operator delete;
 export using ::operator delete[];
 
 export namespace faio::log {
-using ::faio::log::level;
-using ::faio::log::console_stream;
-using ::faio::log::color_mode;
-using ::faio::log::console_options;
-using ::faio::log::file_options;
-using ::faio::log::logger_options;
-using ::faio::log::logging_error;
-using ::faio::log::logger_type;
+using ::faio::log::Level;
+using ::faio::log::ConsoleStream;
+using ::faio::log::ColorMode;
+using ::faio::log::console_options_t;
+using ::faio::log::file_options_t;
+using ::faio::log::logger_options_t;
+using ::faio::log::LoggingError;
+using ::faio::log::LoggerType;
 using ::faio::log::logger;
 using ::faio::log::configure;
 using ::faio::log::set_level;

@@ -26,7 +26,7 @@ namespace {
  * @brief 模拟需要异步等待的基础报价查询。
  * @return 让出执行权一次后交付的基础价格。
  */
-faio::task<int> base_quote() {
+faio::Task<int> base_quote() {
   co_await faio::this_coro::yield();
   co_return 40;
 }
@@ -45,7 +45,7 @@ int add_service_fee(int price) noexcept {
  * @brief 构建并提交报价图，检查异步领取的结算结果。
  * @return 计算结果为 42 时返回成功退出码，图取消或结果不符时返回失败退出码。
  */
-[[= faio::experimental::main(app)]] faio::task<int> app(int, char**) {
+[[= faio::experimental::main(app)]] faio::Task<int> app(int, char**) {
   /** @brief as_sender 接管惰性任务，then 声明成功路径的变换。提交前报价任务尚未启动。 */
   auto pricing = stdexec::then(faio::experimental::as_sender(base_quote()), add_service_fee);
   auto pending = faio::experimental::spawn_sender(std::move(pricing));

@@ -10,7 +10,7 @@
 
 namespace {
 /** @brief 在互斥保护下累加共享值。 */
-faio::task<int> increment_locked(faio::sync::mutex& mutex, int& value) {
+faio::Task<int> increment_locked(faio::sync::Mutex& mutex, int& value) {
   for (int iteration = 0; iteration != 16; ++iteration) {
     auto lock = co_await mutex.scoped_lock();
     ++value;
@@ -20,8 +20,8 @@ faio::task<int> increment_locked(faio::sync::mutex& mutex, int& value) {
 }
 
 /** @brief 持锁检查共享状态，尚未就绪时等待通知。 */
-faio::task<bool> wait_ready(faio::sync::condition_variable& condition,
-                            faio::sync::mutex& mutex,
+faio::Task<bool> wait_ready(faio::sync::ConditionVariable& condition,
+                            faio::sync::Mutex& mutex,
                             bool& ready) {
   co_await mutex.lock();
   while (!ready)
@@ -31,8 +31,8 @@ faio::task<bool> wait_ready(faio::sync::condition_variable& condition,
 }
 
 /** @brief 更新共享状态并通知等待者。 */
-faio::task<bool> notify_ready(faio::sync::condition_variable& condition,
-                              faio::sync::mutex& mutex,
+faio::Task<bool> notify_ready(faio::sync::ConditionVariable& condition,
+                              faio::sync::Mutex& mutex,
                               bool& ready) {
   co_await mutex.lock();
   ready = true;
@@ -42,16 +42,16 @@ faio::task<bool> notify_ready(faio::sync::condition_variable& condition,
 }
 
 /** @brief 发送有序消息并关闭通道。 */
-template <class sender_type>
-faio::task<void> send_sequence(sender_type sender) {
+template <class SenderType>
+faio::Task<void> send_sequence(SenderType sender) {
   for (int value = 0; value != 16; ++value)
     faio_test::take(co_await sender.send(value));
   sender.close();
 }
 
 /** @brief 从有界通道读取消息并验证顺序。 */
-faio::task<bool> channel_roundtrip(std::size_t capacity) {
-  auto endpoints = faio::sync::mpsc<int>::make(capacity);
+faio::Task<bool> channel_roundtrip(std::size_t capacity) {
+  auto endpoints = faio::sync::Mpsc<int>::make(capacity);
   auto sender = faio::spawn(send_sequence(std::move(endpoints.first)));
   for (int value = 0; value != 16; ++value)
     if (faio_test::take(co_await endpoints.second.recv()) != value)
@@ -62,9 +62,9 @@ faio::task<bool> channel_roundtrip(std::size_t capacity) {
 }
 
 /** @brief 检查 RAII 锁与许可是否在作用域结束时释放。 */
-faio::task<bool> release_guards() {
-  faio::sync::mutex mutex;
-  faio::sync::semaphore semaphore{1};
+faio::Task<bool> release_guards() {
+  faio::sync::Mutex mutex;
+  faio::sync::Semaphore semaphore{1};
   {
     auto lock = co_await mutex.scoped_lock();
     auto permit = co_await semaphore.acquire_permit();
@@ -78,11 +78,11 @@ faio::task<bool> release_guards() {
 }
 
 /** @brief 提交子任务，在倒计数归零后检查所有写入。 */
-faio::task<bool> latch_roundtrip() {
-  faio::sync::latch latch{8};
+faio::Task<bool> latch_roundtrip() {
+  faio::sync::Latch latch{8};
   std::array<int, 8> values{};
-  std::vector<faio::join_handle<void>> children;
-  auto complete = [](faio::sync::latch& gate, int& value) -> faio::task<void> {
+  std::vector<faio::JoinHandle<void>> children;
+  auto complete = [](faio::sync::Latch& gate, int& value) -> faio::Task<void> {
     value = 42;
     gate.count_down();
     co_return;
@@ -100,8 +100,8 @@ faio::task<bool> latch_roundtrip() {
 
 /** @brief 竞争任务通过互斥锁串行更新共享状态。 */
 TEST(Sync, Mutex) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
-  faio::sync::mutex mutex;
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
+  faio::sync::Mutex mutex;
   int value{};
   context.wait_all(increment_locked(mutex, value), increment_locked(mutex, value));
   EXPECT_EQ(value, 32);
@@ -109,9 +109,9 @@ TEST(Sync, Mutex) {
 
 /** @brief 条件变量支持通知先到和等待先到。 */
 TEST(Sync, ConditionVariable) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
-  faio::sync::mutex mutex;
-  faio::sync::condition_variable condition;
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
+  faio::sync::Mutex mutex;
+  faio::sync::ConditionVariable condition;
   bool ready{};
   auto results =
       context.wait_all(wait_ready(condition, mutex, ready), notify_ready(condition, mutex, ready));
@@ -120,23 +120,23 @@ TEST(Sync, ConditionVariable) {
 
 /** @brief 容量为二次幂或其他值的通道均保持顺序、背压与关闭语义。 */
 TEST(Sync, BoundedChannel) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(channel_roundtrip(3)));
   EXPECT_TRUE(context.block_on(channel_roundtrip(8)));
 }
 
 /** @brief 作用域锁与许可自动释放资源。 */
 TEST(Sync, ScopedGuards) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(release_guards()));
 }
 
 /** @brief 验证倒计数归零后可见子任务的写入，并检查参数边界。 */
 TEST(Sync, Latch) {
-  faio::runtime::detail::runtime_context context{faio_test::config()};
+  faio::runtime::detail::RuntimeContext context{faio_test::config()};
   EXPECT_TRUE(context.block_on(latch_roundtrip()));
-  EXPECT_THROW(faio::sync::latch(-1), std::invalid_argument);
-  faio::sync::latch ready{0};
+  EXPECT_THROW(faio::sync::Latch(-1), std::invalid_argument);
+  faio::sync::Latch ready{0};
   EXPECT_TRUE(ready.try_wait());
   EXPECT_THROW(ready.count_down(1), std::invalid_argument);
 }

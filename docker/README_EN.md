@@ -1,18 +1,18 @@
 # Docker toolchains
 
-These images solve one problem: the machine has neither GCC 16.1 nor Clang 23, and you would rather not install them along with a pile of system libraries. Use the development image for day-to-day work and one of the other two when you need a built and installed copy of faio. Run every command from the repository root with `.` as the build context. Both x86_64 and aarch64 are supported.
+[简体中文](README.md) | **English**
 
-| Dockerfile | Compiler | What it is for |
-|---|---|---|
-| `dev-image.dockerfile` | Clang 23, plus GCC 16.1 | CLion development and debugging environment, usable as a dev container |
-| `duild-all.dockerfile` | GCC 16.1 | Build and install every component, experimental ones included |
-| `build-main.dockerfile` | Clang 23, plus GCC 16.1 | Build and install the stable components |
+These Dockerfiles package GCC 16.1, Clang 23, and the project's system dependencies for both x86_64 and aarch64. Run every `docker build` command from the repository root with `.` as the build context.
 
-The `Dockerfile` in the repository root matches `duild-all.dockerfile`, so either one works.
+| Dockerfile | Compiler | Purpose |
+| --- | --- | --- |
+| `dev-image.dockerfile` | Clang 23 + GCC 16.1 | CLion / Dev Container development and debugging environment |
+| `duild-all.dockerfile` | GCC 16.1 | Full build and install including experimental components |
+| `build-main.dockerfile` | Clang 23 + GCC 16.1 | Stable build and install |
 
-System dependencies come from dnf: spdlog, GoogleTest, Asio, OpenSSL, liburing and gperftools are installed globally, and CMake needs no network access during configure. vcpkg is installed at `/opt/vcpkg` for callers who want it; the image build does not use it to fetch project dependencies. The locked experimental stdexec checkout comes from `scripts/experimental_dependencies.lock.json` and lands in `/opt/faio-deps/src/stdexec`, with symlinks under `/usr/local/include`.
+The root `Dockerfile` matches `duild-all.dockerfile`.
 
-GCC 16.1 and its runtime libraries come from the SHA256-pinned Fedora `16.1.1-2.fc44` RPMs, installed into `/opt/gcc-16.1`. The image then points `/usr/bin/gcc` and `/usr/bin/g++` at that toolchain and puts the matching libstdc++ on `LD_LIBRARY_PATH`. Clang is handled differently depending on the image. The development and stable-feature images install clang 23 and pass `--gcc-toolchain=/opt/gcc-16.1/usr`, so Clang compiles against the GCC 16.1 standard library. The all-features image and the root Dockerfile install no Clang compiler at all and only extract clangd plus its runtime libraries from clang-tools-extra. The experimental toolchain check fails if it finds clang, clang-tidy, LLD or LLDB in that image, which is why clangd is the only LLVM tool left there.
+## Build and run
 
 ```sh
 docker build -f docker/dev-image.dockerfile -t faio:dev .
@@ -21,7 +21,14 @@ docker build -f docker/build-main.dockerfile -t faio:main .
 docker build -t faio:all .
 ```
 
-The last command builds the root Dockerfile and produces the same image as `faio:all`. A build compiles every C++ example, the unit tests and the benchmarks, then builds the three locked Tokio comparison programs under `benchmark/{coro,io,tcp}/tokio-benchmark` and runs `cmake --install` into `/usr/local`. `BUILD_TYPE` takes `Release` or `Debug` and defaults to Release; `BUILD_JOBS` sets the `--parallel` count and defaults to 4. Output goes to `target/cmake-build-linux-{all,main}-<build-type>/`. Nothing that depends on the host kernel runs during the build.
+Building `faio:all` or `faio:main` compiles all C++ examples, unit tests, benchmarks, and the three locked Tokio comparison binaries under `benchmark/{coro,io,tcp}/tokio-benchmark`, then runs `cmake --install` into `/usr/local`. Outputs land in `target/cmake-build-linux-{all,main}-<build-type>/`. No host-kernel I/O test runs during `docker build`.
+
+Common build arguments:
+
+- `BUILD_TYPE`: `Release` (default) or `Debug`.
+- `BUILD_JOBS`: `--parallel` job count, default `4`.
+- `BASE_IMAGE`: replaces the default `fedora:45` (the replacement must already ship Clang 23 and the listed dependencies).
+- `KOJI_ADDRESS`: overrides DNS resolution for official RPM repos during that build only (HTTPS certificates are still verified by hostname).
 
 ```sh
 docker build -f docker/build-main.dockerfile --build-arg BUILD_TYPE=Debug --build-arg BUILD_JOBS=2 -t faio:main-debug .
@@ -29,44 +36,39 @@ docker run --rm --security-opt seccomp=unconfined faio:all ctest --preset linux-
 docker run --rm -it -v "$PWD:/workspace/faio" -w /workspace/faio faio:dev
 ```
 
-Whether io_uring works depends on the host kernel and on the container's security profile allowing the relevant system calls, which is why the second command passes `--security-opt seccomp=unconfined`. To use epoll under the default seccomp profile, configure with `-DFAIO_ENABLE_IO_URING=OFF`. `BASE_IMAGE` replaces the default `fedora:45`; a replacement must already provide Clang 23 and the dependencies listed above. `KOJI_ADDRESS` overrides DNS resolution for the official RPM repositories for a single build, and HTTPS certificates are still verified by hostname.
+io_uring requires host kernel support and container syscall access, which is why the `ctest` command passes `--security-opt seccomp=unconfined`. Under the default seccomp profile, configure with `-DFAIO_ENABLE_IO_URING=OFF` to use epoll.
+
+## Dependencies and compiler layout
+
+- **System libraries**: Fedora dnf installs spdlog, GoogleTest, Asio, OpenSSL, liburing, and gperftools globally, so CMake needs no network access during configure. vcpkg is also placed at `/opt/vcpkg` for optional caller use, while the image build does not pull dependencies through it. Experimental stdexec is fetched per `scripts/experimental_dependencies.lock.json` into `/opt/faio-deps/src/stdexec` and symlinked under `/usr/local/include`.
+- **GCC 16.1**: installed into `/opt/gcc-16.1` from SHA256-pinned Fedora `16.1.1-2.fc44` RPMs, with `/usr/bin/gcc` and `/usr/bin/g++` pointing there and the matching libstdc++ on `LD_LIBRARY_PATH`.
+- **Clang / clangd**: `dev-image` and `build-main` install Clang 23 with `--gcc-toolchain=/opt/gcc-16.1/usr` against GCC 16.1's standard library. `duild-all` and the root `Dockerfile` omit the Clang compiler and extract only `clangd` plus its runtime libraries from `clang-tools-extra` so the experimental toolchain check passes without clang, clang-tidy, LLD, or LLDB present.
+- **CLion compatibility**: `openssl3-libs` is installed explicitly because Fedora 45 ships OpenSSL 4 only, while CLion's Rider/radler indexing backend still links `libssl.so.3` (without it the backend exits with code 134).
 
 ## Dev container
 
-`.devcontainer/devcontainer.json` reuses `dev-image.dockerfile`. CLion tags the devcontainer image as `jb-devcontainer-<name>`, so `name` has to be a valid Docker repository name: lowercase letters, digits, `.`, `_` and `-` only. A space, `·`, `/` or `+` fails the build with `invalid tag ... invalid reference format`.
+`.devcontainer/devcontainer.json` reuses `dev-image.dockerfile`. CLion tags the image as `jb-devcontainer-<name>`, so `name` must be a valid Docker repository name containing only lowercase letters, digits, `.`, `_`, and `-` (spaces, `·`, `/`, or `+` fail with `invalid tag ... invalid reference format`).
 
-The development image ships Bazel and xmake, so the container is ready as soon as it starts. Bazel is pinned to 9.2.0 by `.bazelversion`, downloaded as the official release for the machine's architecture with a SHA256 check, and `/usr/local/bin/bazel` is a dispatch wrapper that locates the workspace root; xmake is 3.0.9, built from a checksummed source archive. CMake, Bazel and xmake share one output convention under `target/`:
+The development image preinstalls Bazel 9.2.0 (pinned by `.bazelversion`, verified by SHA256, wrapped by `/usr/local/bin/bazel` to locate the workspace root) and xmake 3.0.9 (built from a checksummed source tarball). All three build systems write under `target/`, which the devcontainer mounts as a named Docker volume:
 
-| Build system | Output |
-|---|---|
+| Build system | Output directory |
+| --- | --- |
 | CMake | `target/cmake-build-<preset>/` |
-| Bazel | `target/bazel/`, including convenience symlinks |
-| xmake | `target/xmake/` |
+| Bazel | `target/bazel/` (`.bazelrc` sets `--output_user_root` and `--symlink_prefix`) |
+| xmake | `target/xmake/` (`xmake.lua` sets `builddir`; devcontainer sets `XMAKE_CONFIGDIR`) |
 
-The devcontainer mounts `target/` as a named volume, so build output stays in the volume instead of scattering into your host checkout. `.bazelrc` keeps Bazel in the same place by setting both `--output_user_root` and `--symlink_prefix` to `target/bazel/`, which means a `bazel` invocation from any subdirectory still writes under the repository root. For xmake, `builddir` is set to `target/xmake` in `xmake.lua`, and the devcontainer also points `XMAKE_CONFIGDIR` there.
+### clice and clangd
 
-The image also unpacks SHA256-pinned [clice](https://clice.io) 1.0.0 into `/root/.local`, with the binary at `/root/.local/bin/clice`, its `lib/clang/23` resources kept in place, and the directory added to `PATH`. `postCreateCommand` configures `cmake --preset linux-all-debug` and then links `target/compile_commands.json` to `target/cmake-build-linux-all-debug/compile_commands.json`.
+The development image unpacks SHA256-pinned [clice](https://clice.io) 1.0.0 into `/root/.local` (`/root/.local/bin/clice`, keeping `lib/clang/23`, added to `PATH`). `postCreateCommand` runs `cmake --preset linux-all-debug` and links `target/compile_commands.json` to the generated compilation database.
 
-The repository's `clice.toml` points clice at the compilation database under `target`, which keeps it from picking up the `cmake-build-*` directories CLion writes. The index cache lives on local disk at `/tmp/faio-clice-cache` because the dev container's `/workspace` is a macOS shared mount and clice's index needs local-filesystem semantics. VS Code enables the editor through the `clice-io.clice` extension, and `clice.executable` in `.devcontainer/devcontainer.json` points at the binary above. Zed needs the clice extension installed from the marketplace; `.zed/settings.json` already points `lsp.clice.binary.path` at the same path. Run Zed on the host and that path has to become a local clice install, or the setting should be dropped so the extension uses its bundled or downloaded build.
+- A local `clice.toml` can point clice at `target` and put its index cache in `/tmp/faio-clice-cache` to avoid the filesystem limitations of the macOS shared mount at `/workspace`. This configuration file is not published with the source.
+- VS Code activates clice via `clice-io.clice` and disables clangd (`clangd.enable: false`). For Zed, install the clice extension from the marketplace and set `lsp.clice.binary.path` to `/root/.local/bin/clice` in the local `.zed/settings.json`.
+- GCC 16.1's `-freflection` and `<meta>` are outside clice's bundled Clang 23 dialect, so reflection files still report diagnostics in clice while actual compilation runs on GCC unaffected.
 
-`clice.toml` adds no compiler options of its own. Experimental targets get `-std=c++26` from CMake's compilation database, and clice consumes it as written. GCC 16.1's reflection extension (`-freflection` and `<meta>`) is not a dialect clice's bundled clang 23 supports, so reflection sources keep showing diagnostics in clice, while the real compilation still runs on GCC and the build is unaffected. clangd stays installed and configured but is disabled by default: `clangd.enable: false` in VS Code, and `language_servers: ["clice", "!clangd"]` in Zed.
+## CMake presets and allocator
 
-The image additionally installs `openssl3-libs`. Fedora 45 ships OpenSSL 4 only, and CLion's .NET (Rider/radler) index backend still links `libssl.so.3`, so without the package the backend dies with `No usable version of libssl was found` and exit code 134.
+Presets follow `{platform}-{features}-{build type}` across configure, build, and test: `linux-{all,main}-{release,debug}`, `mac-{all,main}-{release,debug}`, and `windows-{clang,mingw,msvc}-{all,main}-{release,debug}`. Experimental components require Linux, GCC 16.1, and matching libstdc++; macOS and Windows use `main` (macOS needs Homebrew LLVM 23 `bin` on `PATH`). CLion setup is in [CLion.md](CLion.md).
 
-## CMake presets
+`FAIO_ALLOCATOR=AUTO|SYSTEM|TCMALLOC` selects the process allocator. `AUTO` picks tcmalloc on Linux when present and no sanitizer is enabled, and uses the system allocator elsewhere. `TCMALLOC` requires Linux and gperftools and cannot be paired with sanitizers. Linking tcmalloc replaces process-wide `malloc`/`new` while coroutine frame caching and the large-frame pool continue working (`FAIO_COROUTINE_FRAME_USE_GLOBAL_NEW` defaults to `OFF`). Downstream consumers adding sanitizers via `target_compile_options` should pass `-DFAIO_ALLOCATOR=SYSTEM` or declare them with `FAIO_SANITIZERS`.
 
-Preset names follow `{platform}-{features}-{build type}`, and the configure, build and test presets all use the same name. Linux uses `linux-{all,main}-{release,debug}`, macOS uses `mac-{all,main}-{release,debug}`, and Windows uses `windows-{clang,mingw,msvc}-{all,main}-{release,debug}`.
-
-`all` asks explicitly for every experimental component. The experimental implementation requires Linux, GCC 16.1 and a matching libstdc++, so requesting `all` on macOS or Windows reports the platform restriction during configure, and those platforms build stable code with `main`. On macOS, `main` needs the Homebrew LLVM 23 `bin` directory on `PATH` and the Homebrew dependency prefix set. On Windows, `main` uses clang-cl, MinGW-w64 and MSVC respectively, each with dependencies built by that compiler.
-
-CLion setup steps are in [CLion.md](CLion.md).
-
-Toolchain sources: [Fedora GCC](https://packages.fedoraproject.org/pkgs/gcc/gcc/), [Fedora Clang 23](https://packages.fedoraproject.org/pkgs/llvm/clang/fedora-45.html), the [clangd package](https://packages.fedoraproject.org/pkgs/llvm/clang-tools-extra/), and the [pinned vcpkg release](https://github.com/microsoft/vcpkg/releases/tag/2026.10.16).
-
-## Linux allocator
-
-`FAIO_ALLOCATOR=AUTO|SYSTEM|TCMALLOC` selects the process allocator. `AUTO` uses tcmalloc on Linux when it is present and no sanitizer is enabled, and falls back to the system allocator everywhere else, including sanitizer builds. Setting `TCMALLOC` explicitly requires Linux and a usable gperftools, and cannot be combined with sanitizers.
-
-Linking tcmalloc replaces malloc and new for the whole process. Coroutine frame caching and the large-frame pool keep working, and `FAIO_COROUTINE_FRAME_USE_GLOBAL_NEW` stays OFF by default. When another project consumes the installed package, it resolves the allocator from the same option, so `SYSTEM` needs no gperftools. Sanitizer detection covers the shared CMake flags and the configuration-specific ones. A package import cannot see sanitizers you add later with `target_compile_options`, so when you attach sanitizers to a final target, either configure the consumer with `-DFAIO_ALLOCATOR=SYSTEM` or declare the sanitizer configuration through `FAIO_SANITIZERS`.
-
-This page also exists in [Chinese](README.md), with the same content.
+Toolchain sources: [Fedora GCC](https://packages.fedoraproject.org/pkgs/gcc/gcc/), [Fedora Clang 23](https://packages.fedoraproject.org/pkgs/llvm/clang/fedora-45.html), [clangd package](https://packages.fedoraproject.org/pkgs/llvm/clang-tools-extra/), and [pinned vcpkg release](https://github.com/microsoft/vcpkg/releases/tag/2026.10.16).

@@ -14,7 +14,7 @@ namespace {
  * @brief 将一批编号逐项交给流。
  * @param output 本次流操作借出的生产端，作用域由流组合管理。
  */
-faio::task<void> produce(faio::stream_producer<int>& output) {
+faio::Task<void> produce(faio::StreamProducer<int>& output) {
   for (int value = 1; value <= 5; ++value) {
     /** @brief emit 可以挂起，让消费端有机会取走已提交的项目。 */
     co_await output.emit(value);
@@ -26,18 +26,18 @@ faio::task<void> produce(faio::stream_producer<int>& output) {
  * @details emit 交付第一项后等待下一次拉取。消费者无需发起第二次读取，
  * with_stream 在其退出时请求生产者停止，并等待生产者退出。
  */
-faio::task<void> read_first_item() {
+faio::Task<void> read_first_item() {
   std::atomic<bool> producer_stopped{false};
   const auto first = co_await faio::with_stream<int>(
-      [&producer_stopped](faio::stream_producer<int>& output) -> faio::task<void> {
+      [&producer_stopped](faio::StreamProducer<int>& output) -> faio::Task<void> {
         try {
           co_await produce(output);
-        } catch (const faio::operation_cancelled&) {
+        } catch (const faio::OperationCancelled&) {
           producer_stopped.store(true);
           throw;
         }
       },
-      [](faio::stream_reader<int>& input) -> faio::task<std::optional<int>> {
+      [](faio::StreamReader<int>& input) -> faio::Task<std::optional<int>> {
         co_return co_await input.next();
       });
   if (first != 1 || !producer_stopped.load())
@@ -46,8 +46,8 @@ faio::task<void> read_first_item() {
 }
 
 /** @brief 完整读取序列，再演示提前退出和限制并发数的消费方式。 */
-faio::task<void> show_sequence() {
-  co_await faio::with_stream<int>(produce, [](faio::stream_reader<int>& input) -> faio::task<void> {
+faio::Task<void> show_sequence() {
+  co_await faio::with_stream<int>(produce, [](faio::StreamReader<int>& input) -> faio::Task<void> {
     /** @brief next 在生产端正常结束后返回空值，循环此时自然结束。 */
     while (const auto value = co_await input.next()) {
       faio::log::logger().info("依次读取 {}", *value);
@@ -57,7 +57,7 @@ faio::task<void> show_sequence() {
   co_await read_first_item();
 
   std::atomic<int> sum{0};
-  co_await faio::for_each_concurrent<int>(2, produce, [&sum](int value) -> faio::task<void> {
+  co_await faio::for_each_concurrent<int>(2, produce, [&sum](int value) -> faio::Task<void> {
     co_await faio::this_coro::yield();
     /** @brief 多个处理任务可以同时修改求和结果，原子加法保证更新不丢失。 */
     sum.fetch_add(value, std::memory_order_relaxed);

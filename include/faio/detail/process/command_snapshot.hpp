@@ -67,21 +67,21 @@ inline bool env_key_equal(std::string_view left, std::string_view right) {
 }
 
 /** @brief 固定启动时可见的配置、目录、环境和所属 IO 上下文。 */
-class command_snapshot {
+class CommandSnapshot {
  public:
   /** @brief 禁止复制调用时固定的启动输入，避免重复持有所有权或复制运行状态。 */
-  command_snapshot(const command_snapshot&) = delete;
+  CommandSnapshot(const CommandSnapshot&) = delete;
   /** @brief 调用时固定的启动输入不支持复制赋值，以免破坏已有所有权或关联关系。 */
-  auto operator=(const command_snapshot&) -> command_snapshot& = delete;
+  auto operator=(const CommandSnapshot&) -> CommandSnapshot& = delete;
   /** @brief 转交已经固定的命令、目录、环境、候选路径及 IO 上下文。 */
-  command_snapshot(command_snapshot&&) noexcept = default;
+  CommandSnapshot(CommandSnapshot&&) noexcept = default;
   /** @brief 替换本对象的命令、目录、环境、候选路径及 IO 上下文。 */
-  auto operator=(command_snapshot&&) noexcept -> command_snapshot& = default;
+  auto operator=(CommandSnapshot&&) noexcept -> CommandSnapshot& = default;
   /** @brief 释放固定启动输入，不改变已经交付的子进程。 */
-  ~command_snapshot() = default;
+  ~CommandSnapshot() = default;
 
   /** @brief 借用调用时复制并固定的命令配置。 */
-  auto command() const noexcept -> const ::faio::process::command& { return command_; }
+  auto command() const noexcept -> const ::faio::process::Command& { return command_; }
 
   /** @brief 借用已固定的子进程绝对工作目录。 */
   auto cwd() const noexcept -> const std::filesystem::path& { return cwd_; }
@@ -97,44 +97,44 @@ class command_snapshot {
   }
 
   /** @brief 借用捕获时所属的 IO 上下文。 */
-  auto context() const noexcept -> const io::io_context& { return context_; }
+  auto context() const noexcept -> const io::IoContext& { return context_; }
 #if !defined(_WIN32)
   /** @brief 借用调用线程在快照时的 Unix 信号屏蔽字。 */
   const sigset_t& signal_mask() const noexcept { return signal_mask_; }
 #endif
  private:
   /** @brief 允许快照工厂填写校验后固定的目录、环境与候选路径。 */
-  friend auto snapshot_command(const ::faio::process::command&, io::io_context)
-      -> expected<command_snapshot>;
+  friend auto snapshot_command(const ::faio::process::Command&, io::IoContext)
+      -> Expected<CommandSnapshot>;
 
   /** @brief 复制命令并固定 IO 上下文，其余启动输入随后在调用线程填写。 */
-  command_snapshot(::faio::process::command command, io::io_context context)
+  CommandSnapshot(::faio::process::Command command, io::IoContext context)
       : command_(std::move(command)), context_(std::move(context)) {}
 
-  ::faio::process::command command_; /**< 调用时复制的完整命令，不再观察原 Command 的后续修改。 */
+  ::faio::process::Command command_; /**< 调用时复制的完整命令，不再观察原 Command 的后续修改。 */
   std::filesystem::path cwd_;        /**< 已解析并规范化的子进程绝对工作目录。 */
   std::vector<std::filesystem::path> candidates_; /**< 按有效 PATH 顺序固定的绝对可执行候选路径。 */
   std::vector<std::filesystem::path::string_type>
-      environment_;        /**< 按平台原生编码保存的最终环境条目。 */
-  io::io_context context_; /**< 原生管道接入的 IO 上下文，启动交付前使用。 */
+      environment_;       /**< 按平台原生编码保存的最终环境条目。 */
+  io::IoContext context_; /**< 原生管道接入的 IO 上下文，启动交付前使用。 */
 #if !defined(_WIN32)
   sigset_t signal_mask_{};
 #endif
 };
 
 /** @brief 同步验证配置并固定目录、环境、PATH 和平台启动条件。 */
-inline auto snapshot_command(const command& command, io::io_context context)
-    -> expected<command_snapshot> {
+inline auto snapshot_command(const Command& command, io::IoContext context)
+    -> Expected<CommandSnapshot> {
   try {
     if (!context)
-      return std::unexpected{process_error(errc::RUNTIME_UNAVAILABLE)};
+      return std::unexpected{process_error(Errc::RUNTIME_UNAVAILABLE)};
     if (context.stopped())
-      return std::unexpected{process_error(errc::RUNTIME_SHUTDOWN)};
+      return std::unexpected{process_error(Errc::RUNTIME_SHUTDOWN)};
     const auto invalid = [](std::string message = "invalid process configuration") {
-      auto context = std::make_shared<error_context>();
-      context->message = std::move(message);
+      auto context = std::make_shared<error_context_t>();
+      context->message_ = std::move(message);
       return std::unexpected{
-          process_error(errc::INVALID_CONFIGURATION).with_context(std::move(context))};
+          process_error(Errc::INVALID_CONFIGURATION).with_context(std::move(context))};
     };
     const auto path_ok = [](const std::filesystem::path& path) {
       return !path.empty()
@@ -148,15 +148,15 @@ inline auto snapshot_command(const command& command, io::io_context context)
         return invalid("argv[" + std::to_string(i) + "]: invalid UTF-8 or embedded NUL");
     for (std::size_t i{}; i < command.get_envs().size(); ++i) {
       const auto& item = command.get_envs()[i];
-      if (item.key.empty() || item.key.find('=') != std::string::npos || !valid_utf8(item.key)
-          || (item.value && !valid_utf8(*item.value)))
+      if (item.key_.empty() || item.key_.find('=') != std::string::npos || !valid_utf8(item.key_)
+          || (item.value_ && !valid_utf8(*item.value_)))
         return invalid("environment[" + std::to_string(i) + "]: invalid key or UTF-8/NUL");
     }
-    const stdio* slots[] = {&command.get_stdin(), &command.get_stdout(), &command.get_stderr()};
+    const Stdio* slots[] = {&command.get_stdin(), &command.get_stdout(), &command.get_stderr()};
     for (int i{}; i < 3; ++i)
-      if (slots[i]->kind() == stdio_kind::FILE) {
+      if (slots[i]->kind() == StdioKind::FILE) {
         if (!path_ok(slots[i]->file_path()) || !slots[i]->file_mode()
-            || ((i == 0) != (*slots[i]->file_mode() == stdio_file_mode::READ)))
+            || ((i == 0) != (*slots[i]->file_mode() == StdioFileMode::READ)))
           return invalid("stdio[" + std::to_string(i) + "]: invalid file binding");
       }
 #if defined(_WIN32)
@@ -168,7 +168,7 @@ inline auto snapshot_command(const command& command, io::io_context context)
                               | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
     const DWORD flags = command.get_creation_flags(), selected = flags & priority;
     if (flags & ~allowed)
-      return std::unexpected{process_error(errc::UNSUPPORTED_CREATION_FLAGS)};
+      return std::unexpected{process_error(Errc::UNSUPPORTED_CREATION_FLAGS)};
     if ((selected && (selected & (selected - 1)))
         || ((flags & CREATE_NEW_CONSOLE) && (flags & (CREATE_NO_WINDOW | DETACHED_PROCESS))))
       return invalid("creation_flags: conflicting priority or console flags");
@@ -183,7 +183,7 @@ inline auto snapshot_command(const command& command, io::io_context context)
     if (action.sa_handler == SIG_IGN || (action.sa_flags & SA_NOCLDWAIT))
       return invalid("SIGCHLD: SIG_IGN/SA_NOCLDWAIT prevents exclusive reaping");
 #endif
-    command_snapshot result{command, std::move(context)};
+    CommandSnapshot result{command, std::move(context)};
     std::error_code ec;
     result.cwd_ = std::filesystem::current_path(ec);
     if (ec)
@@ -196,16 +196,17 @@ inline auto snapshot_command(const command& command, io::io_context context)
                                                     : result.cwd_ / *command.get_current_dir())
               .lexically_normal();
     }
-    using native_string = std::filesystem::path::string_type;
+    using NativeString = std::filesystem::path::string_type;
 #if defined(_WIN32)
-    struct less {
+    class Less {
+     public:
       /** @brief 按 Windows 忽略大小写的序数规则比较两个环境键的顺序。 */
       bool operator()(const std::wstring& a, const std::wstring& b) const {
         return native_key_less(a, b);
       }
     };
 
-    std::map<native_string, native_string, less> environment;
+    std::map<NativeString, NativeString, Less> environment;
     if (!command.get_env_clear()) {
       auto* block = ::GetEnvironmentStringsW();
       if (!block)
@@ -224,12 +225,12 @@ inline auto snapshot_command(const command& command, io::io_context context)
       ::FreeEnvironmentStringsW(block);
     }
     for (const auto& change : command.get_envs()) {
-      auto key = widen(change.key);
+      auto key = widen(change.key_);
       if (!key)
         return invalid();
       environment.erase(*key);
-      if (change.value) {
-        auto value = widen(*change.value);
+      if (change.value_) {
+        auto value = widen(*change.value_);
         if (!value)
           return invalid();
         environment.emplace(std::move(*key), std::move(*value));
@@ -252,7 +253,7 @@ inline auto snapshot_command(const command& command, io::io_context context)
     }
     constexpr wchar_t separator = L';';
 #else
-    std::map<native_string, native_string> environment;
+    std::map<NativeString, NativeString> environment;
     if (!command.get_env_clear()) {
 #if defined(__APPLE__)
       auto** source = *_NSGetEnviron();
@@ -267,10 +268,10 @@ inline auto snapshot_command(const command& command, io::io_context context)
       }
     }
     for (const auto& change : command.get_envs()) {
-      if (change.value)
-        environment[change.key] = *change.value;
+      if (change.value_)
+        environment[change.key_] = *change.value_;
       else
-        environment.erase(change.key);
+        environment.erase(change.key_);
     }
     std::string path;
     if (auto it = environment.find("PATH"); it != environment.end())
@@ -289,7 +290,7 @@ inline auto snapshot_command(const command& command, io::io_context context)
       return std::unexpected{make_error(mask_error)};
 #endif
     for (const auto& [key, value] : environment)
-      result.environment_.push_back(key + typename native_string::value_type{'='} + value);
+      result.environment_.push_back(key + typename NativeString::value_type{'='} + value);
     auto program = command.get_program();
 #if defined(_WIN32)
     if ((program.has_root_name() && !program.has_root_directory())
@@ -306,12 +307,12 @@ inline auto snapshot_command(const command& command, io::io_context context)
       std::size_t begin{};
       for (;;) {
         const auto end = path.find(separator, begin);
-        const auto item = path.substr(begin, end == native_string::npos ? end : end - begin);
+        const auto item = path.substr(begin, end == NativeString::npos ? end : end - begin);
         auto directory = item.empty() ? result.cwd_ : std::filesystem::path{item};
         if (directory.is_relative())
           directory = result.cwd_ / directory;
         result.candidates_.push_back((directory / program).lexically_normal());
-        if (end == native_string::npos)
+        if (end == NativeString::npos)
           break;
         begin = end + 1;
       }
@@ -327,9 +328,9 @@ inline auto snapshot_command(const command& command, io::io_context context)
 
 namespace faio::process {
 /** @brief 在原位置替换相同环境键，避免同一键出现多项修改。 */
-inline void command::set_env(std::string key, std::optional<std::string> value) {
+inline void Command::set_env(std::string key, std::optional<std::string> value) {
   for (auto& item : envs_)
-    if (detail::env_key_equal(item.key, key)) {
+    if (detail::env_key_equal(item.key_, key)) {
       item = {std::move(key), std::move(value)};
       return;
     }

@@ -37,8 +37,7 @@ __pycache__/
 !.dockerignore
 !.gitignore
 !.clang-format
-!.clangd
-!.agents/
+!.clang-tidy
 !.devcontainer/
 !.gitattributes
 !.github/
@@ -104,12 +103,16 @@ install_manifest.txt
 /plan/
 /benchmark/result/
 
-# Reactor test policies are source headers, not generated CTest output.
-!**/include/faio/detail/io/testing/
-!**/include/faio/detail/io/testing/**
-
 # Local development process documents and editor/remote-device settings.
 /开发过程文档/
+/.agents/
+/.agent/
+/.clangd
+/clice.toml
+/skills-lock.json
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md
 /.zed/
 /.rkdev/
 /.zed.rkdev/

@@ -15,29 +15,29 @@
 
 namespace faio::detail {
 /** @brief 运行时直接拥有；派生适配宿主共享同一锁和发布者责任，借用不转移所有权。 */
-class runtime_completion_service {
+class RuntimeCompletionService {
  public:
-  using waker_ref = ::faio::runtime::detail::basic_target_waker_ref<default_scheduler>;
+  using WakerRef = ::faio::runtime::detail::BasicTargetWakerRef<DefaultScheduler>;
 
   /** @brief 构造运行时根任务发布与排空服务。 */
-  explicit runtime_completion_service(std::size_t workers = 1) : workers_(workers) {
+  explicit RuntimeCompletionService(std::size_t workers = 1) : workers_(workers) {
     if (!workers)
       throw std::invalid_argument("runtime completion service requires a worker");
   }
 
   /** @brief 禁止复制构造运行时根任务发布与排空服务。 */
-  runtime_completion_service(const runtime_completion_service&) = delete;
+  RuntimeCompletionService(const RuntimeCompletionService&) = delete;
   /** @brief 禁止复制赋值。 */
-  runtime_completion_service& operator=(const runtime_completion_service&) = delete;
+  RuntimeCompletionService& operator=(const RuntimeCompletionService&) = delete;
 
   /** @brief 销毁运行时根任务发布与排空服务。 */
-  ~runtime_completion_service() {
+  ~RuntimeCompletionService() {
     if (!quiescent())
       std::terminate();
   }
 
   /** @brief 设置工作线程唤醒接口。 */
-  void set_waker(waker_ref waker) noexcept {
+  void set_waker(WakerRef waker) noexcept {
     std::lock_guard lock(mutex_);
     waker_ = waker;
   }
@@ -64,29 +64,29 @@ class runtime_completion_service {
    * @brief 在最后一个运行时任务归还计数前取得守卫，保护从计数归零到完成唤醒结束的过程。
    * 不依赖外部根任务；wake 凭证使当前线程驱动器在入睡前等待此处的发布结束。
    */
-  class completion_publisher_guard {
+  class CompletionPublisherGuard {
    public:
     /** @brief 构造完成发布者保护。 */
-    completion_publisher_guard() noexcept = default;
+    CompletionPublisherGuard() noexcept = default;
 
     /** @brief 构造完成发布者保护。 */
-    explicit completion_publisher_guard(runtime_completion_service& host) noexcept : host_(&host) {
+    explicit CompletionPublisherGuard(RuntimeCompletionService& host) noexcept : host_(&host) {
       std::lock_guard lock(host_->mutex_);
       ++host_->publishers_;
       ++host_->wake_publishers_;
     }
 
     /** @brief 禁止复制构造完成发布者保护。 */
-    completion_publisher_guard(const completion_publisher_guard&) = delete;
+    CompletionPublisherGuard(const CompletionPublisherGuard&) = delete;
     /** @brief 禁止复制赋值。 */
-    completion_publisher_guard& operator=(const completion_publisher_guard&) = delete;
+    CompletionPublisherGuard& operator=(const CompletionPublisherGuard&) = delete;
 
     /** @brief 移动构造完成发布者保护。 */
-    completion_publisher_guard(completion_publisher_guard&& other) noexcept
+    CompletionPublisherGuard(CompletionPublisherGuard&& other) noexcept
         : host_(std::exchange(other.host_, nullptr)) {}
 
     /** @brief 销毁完成发布者保护。 */
-    ~completion_publisher_guard() {
+    ~CompletionPublisherGuard() {
       if (host_) {
         std::lock_guard lock(host_->mutex_);
         --host_->publishers_;
@@ -96,7 +96,7 @@ class runtime_completion_service {
     }
 
    private:
-    runtime_completion_service* host_{};
+    RuntimeCompletionService* host_{};
   };
 
   /** @brief 发布任务完成通知。 */
@@ -106,14 +106,14 @@ class runtime_completion_service {
 
   /** @brief 发布任务完成通知。 */
   template <class W>
-  void notify_completion(::faio::runtime::detail::basic_target_waker_ref<W> waker) noexcept {
+  void notify_completion(::faio::runtime::detail::BasicTargetWakerRef<W> waker) noexcept {
     notify_completion_with([waker] { return waker; });
   }
 
  private:
   /** @brief 发布任务完成通知，并通过选定的唤醒端通知各工作线程。 */
-  template <class select_waker_type>
-  void notify_completion_with(select_waker_type select_waker) noexcept {
+  template <class SelectWakerType>
+  void notify_completion_with(SelectWakerType select_waker) noexcept {
     decltype(select_waker()) waker;
     {
       std::lock_guard lock(mutex_);
@@ -168,7 +168,7 @@ class runtime_completion_service {
   std::atomic<std::size_t> revision_{0}; /**< 状态变化的修订计数，配合原子等待避免丢失通知。 */
   std::size_t publishers_{};             /**< 仍在锁外发布结果的线程数。 */
   std::size_t wake_publishers_{};        /**< 仍可能发送内核通知的发布者数量。 */
-  waker_ref waker_{};                    /**< 借用具体调度域，发布责任保护其锁外调用。 */
+  WakerRef waker_{};                     /**< 借用具体调度域，发布责任保护其锁外调用。 */
   const std::size_t workers_;
 };
 }  // namespace faio::detail

@@ -10,27 +10,27 @@
 
 namespace faio::detail {
 /**  @brief 即使为 nullptr 也显式安装，防止嵌套且禁用页池的运行时误用外层服务。 */
-class large_frame_pool_binding {
+class LargeFramePoolBinding {
  public:
   /** @brief 保存外层页池绑定，并安装指定页池。 */
-  explicit large_frame_pool_binding(large_frame_pool* pool) noexcept
-      : previous_(current_thread_context().frames.large_pool) {
-    current_thread_context().frames.large_pool = pool;
+  explicit LargeFramePoolBinding(LargeFramePool* pool) noexcept
+      : previous_(current_thread_context().frames_.large_pool_) {
+    current_thread_context().frames_.large_pool_ = pool;
   }
 
   /** @brief 禁止复制页池绑定守卫。 */
-  large_frame_pool_binding(const large_frame_pool_binding&) = delete;
+  LargeFramePoolBinding(const LargeFramePoolBinding&) = delete;
   /** @brief 禁止复制赋值。 */
-  large_frame_pool_binding& operator=(const large_frame_pool_binding&) = delete;
+  LargeFramePoolBinding& operator=(const LargeFramePoolBinding&) = delete;
 
   /** @brief 退出作用域时恢复外层页池绑定。 */
-  ~large_frame_pool_binding() {
+  ~LargeFramePoolBinding() {
     if (auto* context = try_current_thread_context())
-      context->frames.large_pool = previous_;
+      context->frames_.large_pool_ = previous_;
   }
 
  private:
-  large_frame_pool* previous_;
+  LargeFramePool* previous_;
 };
 }  // namespace faio::detail
 #endif

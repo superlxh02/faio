@@ -22,23 +22,23 @@ import faio.experimental;
 #endif
 
 #if FAIO_EXPERIMENTAL_HAS_REFLECTION
-struct[[= faio::experimental::runtime_options{.workers = 3}]] configured {};
+struct[[= faio::experimental::runtime_options_t{.workers_ = 3}]] configured_t {};
 
-static_assert(faio::experimental::runtime_options_of<^^configured>().workers == 3);
+static_assert(faio::experimental::runtime_options_of<^^configured_t>().workers_ == 3);
 #endif
 
 int main() {
   using namespace faio::experimental;
-  runtime_options options{.mode = faio::runtime::mode::CURRENT_THREAD, .workers = 1};
-  if (validate_options(options) != options_error::NONE
-      || to_runtime_config(options)._num_workers != 1)
+  runtime_options_t options{.mode_ = faio::runtime::Mode::CURRENT_THREAD, .workers_ = 1};
+  if (validate_options(options) != OptionsError::NONE
+      || to_runtime_config(options).num_workers_ != 1)
     return EXIT_FAILURE;
 #if FAIO_EXPERIMENTAL_HAS_EXECUTION
-  current_thread_runtime runtime;
+  CurrentThreadRuntime runtime;
   const auto value = runtime.run(stdexec::just(42));
   if (!value || std::get<0>(*value) != 42)
     return EXIT_FAILURE;
 #endif
-  options.workers = 2;
-  return validate_options(options) == options_error::WORKERS ? EXIT_SUCCESS : EXIT_FAILURE;
+  options.workers_ = 2;
+  return validate_options(options) == OptionsError::WORKERS ? EXIT_SUCCESS : EXIT_FAILURE;
 }

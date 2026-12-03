@@ -20,16 +20,16 @@ namespace faio::runtime::detail {
  * 所属线程操作私有状态，其他线程只能经 domain_scheduler 窃取其环形队列。
  */
 template <class W>
-class basic_local_scheduler {
-  using domain_type = basic_domain_scheduler<W>;
+class BasicLocalScheduler {
+  using DomainType = BasicDomainScheduler<W>;
 
  public:
   /** @brief 借用共享调度域并登记本地队列；底层唤醒端必须存活到本对象注销之后。 */
-  basic_local_scheduler(domain_type& domain,
-                        std::size_t worker_id,
-                        std::uint32_t global_queue_interval,
-                        basic_worker_waker_ref<W> waker,
-                        std::size_t no_stealing_queue_capacity = LOCAL_QUEUE_CAPACITY)
+  BasicLocalScheduler(DomainType& domain,
+                      std::size_t worker_id,
+                      std::uint32_t global_queue_interval,
+                      BasicWorkerWakerRef<W> waker,
+                      std::size_t no_stealing_queue_capacity = local_queue_capacity)
       : domain_(domain),
         worker_id_(worker_id),
         global_queue_interval_(global_queue_interval),
@@ -41,16 +41,16 @@ class basic_local_scheduler {
   }
 
   /** @brief 禁止复制构造工作线程本地调度器。 */
-  basic_local_scheduler(const basic_local_scheduler&) = delete;
+  BasicLocalScheduler(const BasicLocalScheduler&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  basic_local_scheduler& operator=(const basic_local_scheduler&) = delete;
+  BasicLocalScheduler& operator=(const BasicLocalScheduler&) = delete;
 
   /** @brief 所有 worker 的事件循环已通过退出屏障后才调用此析构。 */
-  ~basic_local_scheduler() { domain_.unregister_local(worker_id_); }
+  ~BasicLocalScheduler() { domain_.unregister_local(worker_id_); }
 
   /** @brief 把本地队列作为线程绑定状态；通用调度入口据此直接内联本地入队。 */
-  typename domain_type::local_queue_type& local_state() noexcept { return queue_; }
+  typename DomainType::LocalQueueType& local_state() noexcept { return queue_; }
 
   /** @brief 接收 I/O/定时器完成的就绪协程，批量通知在 flush_ready 后统一执行。 */
   void enqueue_ready(std::coroutine_handle<> task) {
@@ -157,31 +157,31 @@ class basic_local_scheduler {
   }
 
  private:
-  friend class current_thread_owner_scheduler;
+  friend class CurrentThreadOwnerScheduler;
 
-  template <bool owner_only>
+  template <bool OwnerOnly>
   bool global_check_due(std::uint32_t tick, bool force_global) const noexcept {
-    if constexpr (owner_only)
+    if constexpr (OwnerOnly)
       return force_global;
     else
       return force_global || tick % global_queue_interval_ == 0;
   }
 
-  template <bool owner_only>
+  template <bool OwnerOnly>
   std::optional<std::coroutine_handle<>> next_task_impl(std::uint32_t tick, bool force_global) {
     last_task_from_fast_ = false;
     if (!private_queue_.empty()) {
       if (prefer_private_) {
         if (auto task = private_queue_.try_pop()) {
           private_global_check_pending_ =
-              private_global_check_pending_ || global_check_due<owner_only>(tick, force_global);
+              private_global_check_pending_ || global_check_due<OwnerOnly>(tick, force_global);
           prefer_private_ = false;
           return task;
         }
       }
       const bool check_global = force_global || private_global_check_pending_;
       private_global_check_pending_ = false;
-      auto task = next_ordinary_task<owner_only>(tick, check_global);
+      auto task = next_ordinary_task<OwnerOnly>(tick, check_global);
       prefer_private_ = true;
       if (task)
         return task;
@@ -189,21 +189,21 @@ class basic_local_scheduler {
     }
     const bool check_global = force_global || private_global_check_pending_;
     private_global_check_pending_ = false;
-    return next_ordinary_task<owner_only>(tick, check_global);
+    return next_ordinary_task<OwnerOnly>(tick, check_global);
   }
 
   /** @brief 领取下一个普通就绪任务。 */
-  template <bool owner_only>
+  template <bool OwnerOnly>
   std::optional<std::coroutine_handle<>> next_ordinary_task(std::uint32_t tick, bool force_global) {
     last_task_from_fast_ = false;
-    if (global_check_due<owner_only>(tick, force_global)) {
+    if (global_check_due<OwnerOnly>(tick, force_global)) {
       if (auto task = domain_.global_queue().try_pop())
         return task;
-      return next_local_task<owner_only>();
+      return next_local_task<OwnerOnly>();
     }
-    if (auto task = next_local_task<owner_only>())
+    if (auto task = next_local_task<OwnerOnly>())
       return task;
-    std::array<std::coroutine_handle<>, LOCAL_QUEUE_CAPACITY / 2> batch;
+    std::array<std::coroutine_handle<>, local_queue_capacity / 2> batch;
     const auto capacity = std::min(queue_.remaining_capacity(), batch.size());
     const auto count = domain_.global_queue().try_pop_batch(std::span{batch}.first(capacity));
     if (count == 0) {
@@ -218,10 +218,10 @@ class basic_local_scheduler {
    * @brief 协作预算耗尽时先将快速槽任务降级，避免反复让出的 FIFO 任务独占预算。
    * @details 单驱动线程已经在消费就绪队列，降级后无需唤醒其他线程。
    */
-  template <bool owner_only>
+  template <bool OwnerOnly>
   std::optional<std::coroutine_handle<>> next_local_task() {
     if (execution_budget_.exhausted()) {
-      if constexpr (owner_only) {
+      if constexpr (OwnerOnly) {
         queue_.demote_fast(domain_.global_queue());
       } else {
         const bool another_ready = !queue_.empty();
@@ -230,29 +230,29 @@ class basic_local_scheduler {
           domain_.wake_up_one();
       }
     }
-    auto task = queue_.template try_pop_local<owner_only>();
+    auto task = queue_.template try_pop_local<OwnerOnly>();
     last_task_from_fast_ = task && queue_.last_pop_from_fast();
     if (!task)
       interrupt_execution_chain();
     return task;
   }
 
-  local_execution_budget
+  LocalExecutionBudget
       execution_budget_; /**< 工作线程私有的连续执行链，不向协程帧添加字段，也不跨线程共享。 */
   bool last_task_from_fast_{
       false};             /**< 当前选中任务的来源；驱动器可仅中断连续执行链，无需修改句柄。 */
-  domain_type& domain_;   /**< 借用整个 runtime 的共享调度域。 */
+  DomainType& domain_;    /**< 借用整个 runtime 的共享调度域。 */
   std::size_t worker_id_; /**< 本地调度器对应的线程编号。 */
-  std::uint32_t global_queue_interval_;          /**< 全局队列公平性检查间隔，配置保证非零。 */
-  std::uint64_t random_state_;                   /**< 所属线程私有的窃取起点生成状态。 */
-  typename domain_type::local_queue_type queue_; /**< 本地环形队列与私有快速恢复槽。 */
-  typename domain_type::private_queue_type private_queue_; /**< 多生产者投递，仅本 worker 消费。 */
-  bool searching_{false};                                  /**< 本线程是否已领取共享搜索名额。 */
+  std::uint32_t global_queue_interval_;       /**< 全局队列公平性检查间隔，配置保证非零。 */
+  std::uint64_t random_state_;                /**< 所属线程私有的窃取起点生成状态。 */
+  typename DomainType::LocalQueueType queue_; /**< 本地环形队列与私有快速恢复槽。 */
+  typename DomainType::PrivateQueueType private_queue_; /**< 多生产者投递，仅本 worker 消费。 */
+  bool searching_{false};                               /**< 本线程是否已领取共享搜索名额。 */
   bool prefer_private_{true};           /**< 不可窃取队列与普通队列同时有任务时交替消费。 */
   bool private_global_check_pending_{}; /**< 私有分支推迟的全局公平检查，下一普通分支补做。 */
 };
 
-using local_scheduler = basic_local_scheduler<io_worker_waker>;
-static_assert(ready_sink<local_scheduler>);
+using LocalScheduler = BasicLocalScheduler<IoWorkerWaker>;
+static_assert(ready_sink<LocalScheduler>);
 }  // namespace faio::runtime::detail
 #endif

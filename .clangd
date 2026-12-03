@@ -1,4 +1,0 @@
-CompileFlags:
-  CompilationDatabase: target/cmake-build-linux-all-debug
-  Remove: [-std=*]
-  Add: [-std=c++26]

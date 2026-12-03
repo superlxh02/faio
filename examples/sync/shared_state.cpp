@@ -13,23 +13,23 @@ using namespace std::chrono_literals;
 namespace {
 
 /** @brief 发布者和请求任务共同访问的配置。 */
-struct shared_config {
-  faio::sync::mutex mutex;                /**< 保护 value 的读写。 */
-  faio::sync::condition_variable changed; /**< 配置就绪时通知请求任务。 */
-  std::optional<std::string> value;       /**< 为空时仍在加载，填入后保留已发布的配置。 */
+struct shared_config_t {
+  faio::sync::Mutex mutex_;               /**< 保护 value 的读写。 */
+  faio::sync::ConditionVariable changed_; /**< 配置就绪时通知请求任务。 */
+  std::optional<std::string> value_;      /**< 为空时仍在加载，填入后保留已发布的配置。 */
 };
 
 /**
  * @brief 模拟加载配置，取得锁后发布，再唤醒正在等待的请求。
  * @param config 发布者与请求共享的对象，存活到全部任务结束。
  */
-faio::task<void> publish(shared_config& config) {
+faio::Task<void> publish(shared_config_t& config) {
   co_await faio::time::sleep(5ms);
   {
-    auto guard = co_await config.mutex.scoped_lock();
-    config.value.emplace("catalog");
+    auto guard = co_await config.mutex_.scoped_lock();
+    config.value_.emplace("catalog");
   } /**< 守卫先释放锁，收到通知的任务随后就能取得锁。 */
-  config.changed.notify_all();
+  config.changed_.notify_all();
 }
 
 /**
@@ -39,15 +39,15 @@ faio::task<void> publish(shared_config& config) {
  * @param request_id 用于生成结果的请求编号。
  * @return 当前请求读取到的配置与编号。
  */
-faio::task<std::string> request(shared_config& config,
-                                faio::sync::semaphore& slots,
+faio::Task<std::string> request(shared_config_t& config,
+                                faio::sync::Semaphore& slots,
                                 int request_id) {
   std::string name;
   {
-    auto guard = co_await config.mutex.scoped_lock();
+    auto guard = co_await config.mutex_.scoped_lock();
     /** @brief 等待时释放 mutex，返回时重新持有。发布先发生时，谓词会立即满足。 */
-    co_await config.changed.wait(config.mutex, [&] { return config.value.has_value(); });
-    name = *config.value;
+    co_await config.changed_.wait(config.mutex_, [&] { return config.value_.has_value(); });
+    name = *config.value_;
   }
 
   /** @brief 异步等待期间只持有并发许可。任务退出时，permit 自动归还配额。 */
@@ -57,9 +57,9 @@ faio::task<std::string> request(shared_config& config,
 }
 
 /** @brief 并发提交一个发布任务和三个请求，最多允许两个请求同时执行。 */
-faio::task<void> demonstrate() {
-  shared_config config;
-  faio::sync::semaphore slots{2};
+faio::Task<void> demonstrate() {
+  shared_config_t config;
+  faio::sync::Semaphore slots{2};
   const auto [first, second, third, published] = co_await faio::join(request(config, slots, 1),
                                                                      request(config, slots, 2),
                                                                      request(config, slots, 3),

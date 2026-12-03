@@ -13,36 +13,37 @@
 
 namespace faio::detail {
 /** @brief 外部执行图子任务的生命周期租约。 */
-struct execution_child_lifetime {
-  external_child_lease external_child;
+class ExecutionChildLifetime {
+ public:
+  ExternalChildLease external_child_;
 
   /** @brief 捕获外部执行子任务租约。 */
-  void capture_execution_child(external_scope_ref scope) noexcept {
+  void capture_execution_child(ExternalScopeRef scope) noexcept {
     if (scope.valid())
-      external_child = scope.host->acquire_child(scope);
+      external_child_ = scope.host_->acquire_child(scope);
   }
 
   /** @brief 归还外部执行子任务租约。 */
-  void finish_execution_child() noexcept { external_child.reset(); }
+  void finish_execution_child() noexcept { external_child_.reset(); }
 };
 
 /** @brief 绑定外部执行图子任务租约。 */
 template <class Root, class S>
-void bind_execution_child(Root& root, basic_scheduler_ref<S> scheduler) {
-  const auto scope = ::faio::detail::current_task_context().external_scope;
-  if (scope.valid() && scope.host == current_external_host()
+void bind_execution_child(Root& root, BasicSchedulerRef<S> scheduler) {
+  const auto scope = ::faio::detail::current_task_context().external_scope_;
+  if (scope.valid() && scope.host_ == current_external_host()
       && current_scheduler_matches(scheduler))
-    root.set_external_child(scope.host->acquire_child(scope));
+    root.set_external_child(scope.host_->acquire_child(scope));
 }
 
 /** @brief 绑定等待器执行上下文。 */
-template <bool has_parent_context, class Promise>
-external_scope_ref awaiter_execution_scope(std::coroutine_handle<Promise> continuation,
-                                           bool matching_thread) noexcept {
+template <bool HasParentContext, class Promise>
+ExternalScopeRef awaiter_execution_scope(std::coroutine_handle<Promise> continuation,
+                                         bool matching_thread) noexcept {
   auto external = inherited_execution_scope(matching_thread);
-  if constexpr (has_parent_context)
-    external = continuation.promise().context.external_scope;
-  if (!matching_thread || external.host != current_external_host())
+  if constexpr (HasParentContext)
+    external = continuation.promise().context_.external_scope_;
+  if (!matching_thread || external.host_ != current_external_host())
     external = {};
   return external;
 }

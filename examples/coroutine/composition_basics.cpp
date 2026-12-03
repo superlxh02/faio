@@ -18,13 +18,13 @@ namespace {
  * @param price 供应商给出的价格。
  * @return 供应商报价。
  */
-faio::task<int> quote(int price) {
+faio::Task<int> quote(int price) {
   co_await faio::this_coro::yield();
   co_return price;
 }
 
 /** @brief 返回商品名称，演示异构任务可以一起汇合。 */
-faio::task<std::string_view> product_name() {
+faio::Task<std::string_view> product_name() {
   co_return "键盘";
 }
 
@@ -33,42 +33,42 @@ faio::task<std::string_view> product_name() {
  * @param backup_started 备用查询进入时打开的信号，用来确定竞速顺序。
  * @return 本次竞速会选中的报价。
  */
-faio::task<int> ready_quote(faio::sync::latch& backup_started) {
+faio::Task<int> ready_quote(faio::sync::Latch& backup_started) {
   co_await backup_started.wait();
   co_return 42;
 }
 
 /** @brief 检查 select 返回前，落选任务已响应停止并完成清理。 */
-faio::task<void> show_select() {
-  faio::sync::latch backup_started{1};
-  faio::sync::latch backup_response{1};
+faio::Task<void> show_select() {
+  faio::sync::Latch backup_started{1};
+  faio::sync::Latch backup_response{1};
   bool backup_cleaned = false;
   auto backup = faio::with_cleanup(
-      [&]() -> faio::task<int> {
+      [&]() -> faio::Task<int> {
         backup_started.count_down();
         /** @brief 备用报价不会就绪，等待会在收到停止请求后结束。 */
         co_await backup_response.wait();
         co_return 38;
       },
-      [&](const faio::task_exit& exit) -> faio::task<void> {
-        backup_cleaned = exit.status == faio::task_exit::kind::CANCELLED;
+      [&](const faio::task_exit_t& exit) -> faio::Task<void> {
+        backup_cleaned = exit.status_ == faio::task_exit_t::Kind::CANCELLED;
         co_return;
       });
   auto winner = co_await faio::select(ready_quote(backup_started), std::move(backup));
-  if (winner.index != 0 || std::get<0>(winner.value) != 42 || !backup_cleaned)
+  if (winner.index_ != 0 || std::get<0>(winner.value_) != 42 || !backup_cleaned)
     throw std::logic_error("获胜报价或备用查询的清理状态不正确");
-  faio::log::logger().info("采用首个报价 {}，备用查询已收尾", std::get<0>(winner.value));
+  faio::log::logger().info("采用首个报价 {}，备用查询已收尾", std::get<0>(winner.value_));
 }
 
 /** @brief 依次演示三种组合，每组都在退出前等待自己的工作结束。 */
-faio::task<void> show_composition() {
+faio::Task<void> show_composition() {
   /** @brief join 等全部分支完成，按参数位置交付元组字段。 */
   const auto [name, price] = co_await faio::join(product_name(), quote(42));
   if (name != "键盘" || price != 42)
     throw std::logic_error("固定汇合结果不正确");
   faio::log::logger().info("{} 的价格为 {}", name, price);
 
-  std::vector<faio::task<int>> quotes;
+  std::vector<faio::Task<int>> quotes;
   quotes.push_back(quote(42));
   quotes.push_back(quote(38));
   /** @brief join_all 接管动态任务列表，结果按输入顺序排列。 */

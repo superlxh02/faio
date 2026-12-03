@@ -21,35 +21,35 @@ namespace faio {
  * 进程默认运行时提交，不要求调用线程曾经创建过运行时。
  */
 template <class T, class S>
-join_handle<T, S> spawn(task<T, S> child) {
+JoinHandle<T, S> spawn(Task<T, S> child) {
   if (auto scheduler = detail::current_scheduler_for<S>())
-    return join_handle<T, S>{
+    return JoinHandle<T, S>{
         detail::schedule_observed_task(scheduler,
                                        std::move(child),
-                                       ::faio::detail::current_task_context().scope,
-                                       ::faio::detail::current_task_context().stop_token)};
-  if constexpr (!std::same_as<S, default_scheduler>)
+                                       ::faio::detail::current_task_context().scope_,
+                                       ::faio::detail::current_task_context().stop_token_)};
+  if constexpr (!std::same_as<S, DefaultScheduler>)
     throw std::logic_error("自定义静态调度器需要当前执行线程绑定");
   else
     return runtime::detail::default_service().with_context(
-        [&](runtime::detail::runtime_context& ctx) -> join_handle<T, S> {
-          return join_handle<T, S>{detail::schedule_observed_task(
+        [&](runtime::detail::RuntimeContext& ctx) -> JoinHandle<T, S> {
+          return JoinHandle<T, S>{detail::schedule_observed_task(
               ctx.scheduler(), std::move(child), nullptr, {}, ctx.task_lifetime())};
         });
 }
 
 /** @brief 分离提交任务，不返回结果句柄；未处理异常将终止进程。 */
 template <class T, class S>
-void spawn_detached(task<T, S> child) {
+void spawn_detached(Task<T, S> child) {
   if (auto scheduler = detail::current_scheduler_for<S>()) {
     detail::schedule_unobserved_task(
-        scheduler, std::move(child), ::faio::detail::current_task_context().scope);
+        scheduler, std::move(child), ::faio::detail::current_task_context().scope_);
     return;
   }
-  if constexpr (!std::same_as<S, default_scheduler>)
+  if constexpr (!std::same_as<S, DefaultScheduler>)
     throw std::logic_error("自定义静态调度器需要当前执行线程绑定");
   else
-    runtime::detail::default_service().with_context([&](runtime::detail::runtime_context& ctx) {
+    runtime::detail::default_service().with_context([&](runtime::detail::RuntimeContext& ctx) {
       detail::schedule_unobserved_task(
           ctx.scheduler(), std::move(child), nullptr, ctx.task_lifetime());
     });
@@ -63,15 +63,15 @@ auto spawn_blocking_for(F&& function) {
     return runtime::detail::submit_blocking_task<S>(
         *pool,
         std::forward<F>(function),
-        ::faio::detail::current_task_context().scope,
-        ::faio::detail::current_task_context().stop_token,
+        ::faio::detail::current_task_context().scope_,
+        ::faio::detail::current_task_context().stop_token_,
         current_task_lifetime(),
         current_scheduler_for<S>());
-  if constexpr (!std::same_as<S, default_scheduler>)
+  if constexpr (!std::same_as<S, DefaultScheduler>)
     throw std::logic_error("自定义静态调度器需要当前执行线程绑定");
   else
     return runtime::detail::default_service().with_context(
-        [&](runtime::detail::runtime_context& ctx) {
+        [&](runtime::detail::RuntimeContext& ctx) {
           return ctx.template submit_blocking<S>(std::forward<F>(function));
         });
 }
@@ -80,7 +80,7 @@ auto spawn_blocking_for(F&& function) {
 /**  @brief 将同步函数提交到用户阻塞池；等待只挂起协程。 */
 template <class F>
 auto spawn_blocking(F&& function) {
-  return detail::spawn_blocking_for<default_scheduler>(std::forward<F>(function));
+  return detail::spawn_blocking_for<DefaultScheduler>(std::forward<F>(function));
 }
 
 /** @brief 向阻塞池提交同步函数，使用指定静态调度器交付结果。 */
@@ -91,13 +91,13 @@ auto spawn_blocking(F&& function) {
 
 /** @brief 提交根包装并同步等待其任务组结束，随后领取结果或传播异常。 */
 template <typename T, class S>
-inline auto block_on(task<T, S> t) -> T {
-  static_assert(std::same_as<S, default_scheduler>,
+inline auto block_on(Task<T, S> t) -> T {
+  static_assert(std::same_as<S, DefaultScheduler>,
                 "默认运行时只接收其具体调度器类型；自定义调度器需显式驱动");
   if (detail::on_runtime_worker())
     throw std::logic_error("不能在 worker 线程调用 block_on；请 co_await task");
   return runtime::detail::default_service().with_context(
-      [&](runtime::detail::runtime_context& ctx) -> T { return ctx.block_on(std::move(t)); });
+      [&](runtime::detail::RuntimeContext& ctx) -> T { return ctx.block_on(std::move(t)); });
 }
 
 }  // namespace faio

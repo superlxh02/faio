@@ -6,7 +6,7 @@
 #include "faio/detail/io/awaiter/accept.hpp"
 #include "faio/detail/io/awaiter/cancel.hpp"
 #include "faio/detail/io/awaiter/close.hpp"
-#include "faio/detail/io/awaiter/cmd_sock.hpp"
+#include "faio/detail/io/awaiter/socket_option.hpp"
 #include "faio/detail/io/awaiter/connect.hpp"
 #include "faio/detail/io/awaiter/fsync.hpp"
 #include "faio/detail/io/awaiter/open.hpp"

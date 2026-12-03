@@ -9,17 +9,10 @@
 #include <unistd.h>
 
 namespace faio::io::detail::native_operations {
-/**  @brief 单次关闭；EINTR 后句柄可能已复用，不能重试。 */
-inline expected<std::int64_t> close_file_cleanup(native_descriptor fd) noexcept {
-  if (::close(fd) < 0)
-    return std::unexpected{make_error(errno)};
-  return std::int64_t{0};
-}
-
 /** @brief 关闭尚未绑定 IO 域的原生资源，确保导入失败路径不泄漏句柄。 */
 template <class Resource>
 void close_unbound_resource(Resource& resource) noexcept {
-  const auto fd = resource.handle.exchange(-1);
+  const auto fd = resource.handle_.exchange(-1);
   if (fd >= 0)
     (void)::close(fd);
 }
@@ -29,7 +22,7 @@ template <class Resource>
 void initialize_resource_kind(Resource&, bool) noexcept {}
 
 /** @brief 配置原生描述符的非阻塞状态，错误按平台原生约定转换。 */
-inline expected<void> set_nonblocking(native_descriptor fd, bool enabled) noexcept {
+inline Expected<void> set_nonblocking(NativeDescriptor fd, bool enabled) noexcept {
   if (!enabled)
     return std::unexpected{make_error(EINVAL)};
   const int flags = ::fcntl(fd, F_GETFL, 0);
@@ -39,7 +32,7 @@ inline expected<void> set_nonblocking(native_descriptor fd, bool enabled) noexce
 }
 
 /** @brief 查询原生描述符的非阻塞状态，错误按平台原生约定转换。 */
-inline expected<bool> nonblocking(native_descriptor fd) noexcept {
+inline Expected<bool> nonblocking(NativeDescriptor fd) noexcept {
   const int flags = ::fcntl(fd, F_GETFL, 0);
   if (flags < 0)
     return std::unexpected{make_error(errno)};

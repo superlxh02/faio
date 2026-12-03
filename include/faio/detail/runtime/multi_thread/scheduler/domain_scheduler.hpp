@@ -30,12 +30,12 @@ namespace faio::runtime::detail {
 
 /** @brief 注册项固定存放，原子入口协调远程生产者与本地注销之间的竞争。 */
 template <class W>
-struct alignas(128) domain_worker_registration {
+struct alignas(128) domain_worker_registration_t {
   static constexpr auto closed = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
-  mutable std::atomic<std::size_t> producers{closed};
-  local_ready_queue<LOCAL_QUEUE_CAPACITY>* queue{};
-  mpsc_ready_queue<LOCAL_QUEUE_CAPACITY>* private_queue{};
-  basic_worker_waker_ref<W> waker{};
+  mutable std::atomic<std::size_t> producers_{closed};
+  LocalReadyQueue<local_queue_capacity>* queue_{};
+  MpscReadyQueue<local_queue_capacity>* private_queue_{};
+  BasicWorkerWakerRef<W> waker_{};
 };
 
 /**
@@ -43,32 +43,30 @@ struct alignas(128) domain_worker_registration {
  * 不拥有 worker、I/O 引擎和根任务计数，不依赖它们的具体类型。
  */
 template <class W>
-class basic_domain_scheduler {
+class BasicDomainScheduler {
  public:
-  using local_queue_type =
-      local_ready_queue<LOCAL_QUEUE_CAPACITY>; /**< 所有注册项采用相同固定容量。 */
-  using private_queue_type = mpsc_ready_queue<LOCAL_QUEUE_CAPACITY>;
+  using LocalQueueType = LocalReadyQueue<local_queue_capacity>; /**< 所有注册项采用相同固定容量。 */
+  using PrivateQueueType = MpscReadyQueue<local_queue_capacity>;
 
   /** @brief 注册槽位启动时一次分配；运行阶段注册表不变，窃取不获取注册表锁。 */
-  explicit basic_domain_scheduler(std::size_t num_workers = 1)
+  explicit BasicDomainScheduler(std::size_t num_workers = 1)
       : state_machine_(num_workers), registrations_(num_workers) {
     if (num_workers == 0)
       throw std::invalid_argument("调度域至少需要一个工作线程");
   }
 
   /** @brief 调度域身份和借用地址固定，禁止复制或迁移其注册状态。 */
-  basic_domain_scheduler(const basic_domain_scheduler&) = delete;
+  BasicDomainScheduler(const BasicDomainScheduler&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  basic_domain_scheduler& operator=(const basic_domain_scheduler&) = delete;
+  BasicDomainScheduler& operator=(const BasicDomainScheduler&) = delete;
 
   /** @brief 通用调度入口：线程绑定匹配本调度域时走本地队列，否则走全局队列。 */
   void enqueue(std::coroutine_handle<> task) {
     auto* binding = ::faio::detail::current_execution_binding();
-    auto* local = binding
-                      ? binding->local_state_for<local_queue_type>(
-                            basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this))
-                      : nullptr;
+    auto* local = binding ? binding->local_state_for<LocalQueueType>(
+                                BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this))
+                          : nullptr;
     if (local) {
       if (local->push_local(task, global_queue_))
         wake_up_one();
@@ -85,8 +83,8 @@ class basic_domain_scheduler {
    */
   bool try_enqueue_local_batch(std::span<const std::coroutine_handle<>> tasks) noexcept {
     auto* binding = ::faio::detail::current_execution_binding();
-    const auto self = basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this);
-    auto* local = binding ? binding->local_state_for<local_queue_type>(self) : nullptr;
+    const auto self = BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this);
+    auto* local = binding ? binding->local_state_for<LocalQueueType>(self) : nullptr;
     if (!local)
       return false;
     const auto stealable = local->try_push_local_batch(tasks);
@@ -100,7 +98,7 @@ class basic_domain_scheduler {
   /** @brief 不可窃取任务进入接收 worker 的 MPSC；当前域执行线程优先选自己。 */
   void enqueue_no_stealing(std::coroutine_handle<> task) {
     auto* binding = ::faio::detail::current_execution_binding();
-    const auto self = basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this);
+    const auto self = BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this);
     if (binding && binding->matches(self)) {
       enqueue_on(task, binding->worker_id());
       return;
@@ -111,7 +109,7 @@ class basic_domain_scheduler {
         private_next_.fetch_add(1, std::memory_order_relaxed) % registrations_.size();
     for (std::size_t offset = 0; offset < registrations_.size(); ++offset) {
       const auto target = (start + offset) % registrations_.size();
-      registration_lease lease{registrations_[target]};
+      RegistrationLease lease{registrations_[target]};
       if (!lease)
         continue;
       publish_private(task, target, lease, true);
@@ -124,75 +122,75 @@ class basic_domain_scheduler {
   void enqueue_on(std::coroutine_handle<> task, std::size_t worker_id) {
     if (worker_id >= registrations_.size())
       throw std::invalid_argument("目标 worker 编号越界");
-    registration_lease lease{registrations_[worker_id]};
+    RegistrationLease lease{registrations_[worker_id]};
     if (!lease) {
       if (closed())
         throw std::logic_error("调度队列已关闭");
       throw std::invalid_argument("目标 worker 未注册或已关闭");
     }
     auto* binding = ::faio::detail::current_execution_binding();
-    const auto self = basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this);
+    const auto self = BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this);
     const bool local = binding && binding->matches(self) && binding->worker_id() == worker_id;
     publish_private(task, worker_id, lease, !local);
   }
 
   /** @brief 在等待责任登记前预留一次恢复；满时调用方仍在执行，可处理失败。 */
-  resume_reservation reserve_resume(::faio::detail::task_scheduling_policy policy) {
+  ResumeReservation reserve_resume(::faio::detail::TaskSchedulingPolicy policy) {
     if (closed())
       throw std::logic_error("调度队列已关闭");
     const auto reserve_on = [&](std::size_t worker) {
       if (worker >= registrations_.size())
         throw std::invalid_argument("目标 worker 编号越界");
-      registration_lease lease{registrations_[worker]};
+      RegistrationLease lease{registrations_[worker]};
       if (!lease)
-        return resume_reservation{};
-      return resume_reservation{lease->private_queue->reserve(), worker};
+        return ResumeReservation{};
+      return ResumeReservation{lease->private_queue_->reserve(), worker};
     };
     if (policy.binds_core()) {
-      auto reserved = reserve_on(policy.bound_worker);
-      if (!reserved.slot)
+      auto reserved = reserve_on(policy.bound_worker_);
+      if (!reserved.slot_)
         throw std::overflow_error("绑定 worker 的恢复容量已满或不可接纳");
       return reserved;
     }
     auto* binding = ::faio::detail::current_execution_binding();
-    const auto self = basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this);
+    const auto self = BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this);
     const auto preferred =
         binding && binding->matches(self)
             ? binding->worker_id()
             : private_next_.fetch_add(1, std::memory_order_relaxed) % registrations_.size();
     for (std::size_t offset = 0; offset < registrations_.size(); ++offset) {
       auto reserved = reserve_on((preferred + offset) % registrations_.size());
-      if (reserved.slot)
+      if (reserved.slot_)
         return reserved;
     }
     throw std::overflow_error("不可窃取恢复容量已满或不可接纳");
   }
 
   /** @brief 已预留的恢复不再竞争容量；短租约保护当前注册身份与定向唤醒端。 */
-  void enqueue_reserved(std::coroutine_handle<> task, const resume_reservation& reserved) {
-    const auto worker = reserved.worker;
-    const auto slot = reserved.slot;
+  void enqueue_reserved(std::coroutine_handle<> task, const ResumeReservation& reserved) {
+    const auto worker = reserved.worker_;
+    const auto slot = reserved.slot_;
     if (worker >= registrations_.size())
       throw std::invalid_argument("目标 worker 编号越界");
     if (closed())
       throw std::logic_error("调度队列已关闭");
-    registration_lease lease{registrations_[worker]};
-    if (!lease || !slot.belongs_to(*lease->private_queue))
+    RegistrationLease lease{registrations_[worker]};
+    if (!lease || !slot.belongs_to(*lease->private_queue_))
       throw std::logic_error("恢复槽所属 worker 已注销或更换");
     auto* binding = ::faio::detail::current_execution_binding();
-    const auto self = basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this);
+    const auto self = BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this);
     const bool local = binding && binding->matches(self) && binding->worker_id() == worker;
     if (!(local ? slot.publish_local(task) : slot.publish(task)))
       throw std::logic_error("恢复槽已使用或已经关闭");
     if (!local && state_machine_.notify_worker(worker))
-      lease->waker.wake_up();
+      lease->waker_.wake_up();
   }
 
   /** @brief 诊断查询也持有租约；消费及就绪检查由所属 local 直接访问队列。 */
   bool has_private_task(std::size_t worker_id) const noexcept {
     if (worker_id >= registrations_.size())
       return false;
-    registration_lease lease{registrations_[worker_id]};
+    RegistrationLease lease{registrations_[worker_id]};
     return lease && !lease->private_queue->empty();
   }
 
@@ -204,10 +202,9 @@ class basic_domain_scheduler {
    */
   void enqueue_yield(std::coroutine_handle<> task) {
     auto* binding = ::faio::detail::current_execution_binding();
-    auto* local = binding
-                      ? binding->local_state_for<local_queue_type>(
-                            basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this))
-                      : nullptr;
+    auto* local = binding ? binding->local_state_for<LocalQueueType>(
+                                BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this))
+                          : nullptr;
     if (local)
       local->push_back(task, global_queue_);
     else
@@ -223,10 +220,9 @@ class basic_domain_scheduler {
    */
   void enqueue_cooperative_yield(std::coroutine_handle<> task) {
     auto* binding = ::faio::detail::current_execution_binding();
-    auto* local = binding
-                      ? binding->local_state_for<local_queue_type>(
-                            basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this))
-                      : nullptr;
+    auto* local = binding ? binding->local_state_for<LocalQueueType>(
+                                BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this))
+                          : nullptr;
     if (local) {
       const bool another_ready = !local->empty_local();
       local->push_back(task, global_queue_);
@@ -246,10 +242,9 @@ class basic_domain_scheduler {
    */
   void enqueue_io(std::coroutine_handle<> task) {
     auto* binding = ::faio::detail::current_execution_binding();
-    auto* local = binding
-                      ? binding->local_state_for<local_queue_type>(
-                            basic_scheduler_ref<basic_domain_scheduler>::from_native_handle(this))
-                      : nullptr;
+    auto* local = binding ? binding->local_state_for<LocalQueueType>(
+                                BasicSchedulerRef<BasicDomainScheduler>::from_native_handle(this))
+                          : nullptr;
     if (local)
       local->push_local(task, global_queue_);
     else
@@ -257,7 +252,7 @@ class basic_domain_scheduler {
   }
 
   /** @brief 借用全局队列，供 local_scheduler 批量取任务和处理溢出。 */
-  global_ready_queue& global_queue() noexcept { return global_queue_; }
+  GlobalReadyQueue& global_queue() noexcept { return global_queue_; }
 
   /** @brief 查询是否关闭，事件循环据此退出；关闭前由 shared 排空全部根帧。 */
   bool closed() const noexcept { return global_queue_.closed(); }
@@ -275,19 +270,19 @@ class basic_domain_scheduler {
 
   /** @brief 启动时登记所属 local 的两类队列；发布后运行期间地址保持固定。 */
   void register_local(std::size_t worker_id,
-                      local_queue_type& queue,
-                      private_queue_type& private_queue,
-                      basic_worker_waker_ref<W> waker) {
+                      LocalQueueType& queue,
+                      PrivateQueueType& private_queue,
+                      BasicWorkerWakerRef<W> waker) {
     std::lock_guard lock(registrations_mutex_);
-    if (worker_id >= registrations_.size() || registrations_[worker_id].queue)
+    if (worker_id >= registrations_.size() || registrations_[worker_id].queue_)
       throw std::invalid_argument("本地调度器编号越界或重复注册");
     if (closed())
       throw std::logic_error("调度队列已关闭");
     auto& registration = registrations_[worker_id];
-    registration.queue = &queue;
-    registration.private_queue = &private_queue;
-    registration.waker = waker;
-    registration.producers.store(0, std::memory_order_release);
+    registration.queue_ = &queue;
+    registration.private_queue_ = &private_queue;
+    registration.waker_ = waker;
+    registration.producers_.store(0, std::memory_order_release);
   }
 
   /** @brief 注销先关闭原子入口并排空借用，再清除队列及唤醒端指针。 */
@@ -295,21 +290,27 @@ class basic_domain_scheduler {
     std::lock_guard lock(registrations_mutex_);
     auto& registration = registrations_[worker_id];
     close_registration(registration);
-    registration.queue = nullptr;
-    registration.private_queue = nullptr;
-    registration.waker = {};
+    registration.queue_ = nullptr;
+    registration.private_queue_ = nullptr;
+    registration.waker_ = {};
   }
 
-  /** @brief 从随机起点扫描，遇到可窃取任务立即停止；无需先扫描所有队列找最大值。 */
+  /**
+   * @brief 从随机起点扫描，遇到可窃取任务立即停止。
+   * @details 注册租约覆盖队列查空和偷取，注销须等待本次借用退出。
+   */
   std::optional<std::coroutine_handle<>> steal_into(std::size_t worker_id,
-                                                    local_queue_type& destination,
+                                                    LocalQueueType& destination,
                                                     std::size_t start) noexcept {
     const auto count = registrations_.size();
     for (std::size_t offset = 0; offset < count; ++offset) {
       const auto index = (start + offset) % count;
       if (index == worker_id)
         continue;
-      auto* source = registrations_[index].queue;
+      RegistrationLease lease{registrations_[index]};
+      if (!lease)
+        continue;
+      auto* source = lease->queue_;
       if (source && !source->empty())
         if (auto task = source->steal_into(destination))
           return task;
@@ -344,9 +345,9 @@ class basic_domain_scheduler {
   /** @brief 只在存在休眠线程且没有搜索者时选择一个线程，减少重复 eventfd 写入。 */
   void wake_up_one() noexcept {
     if (auto index = state_machine_.worker_to_notify()) {
-      registration_lease lease{registrations_[*index]};
+      RegistrationLease lease{registrations_[*index]};
       if (lease)
-        lease->waker.wake_up();
+        lease->waker_.wake_up();
     }
   }
 
@@ -354,44 +355,53 @@ class basic_domain_scheduler {
   void wake_up_all() noexcept {
     std::lock_guard lock(registrations_mutex_);
     for (const auto& registration : registrations_)
-      registration.waker.wake_up();
+      registration.waker_.wake_up();
   }
 
   /** @brief 唤醒指定工作线程。 */
   void wake_worker(std::size_t worker) noexcept {
     if (worker >= registrations_.size())
       return;
-    registration_lease lease{registrations_[worker]};
+    RegistrationLease lease{registrations_[worker]};
     if (lease && state_machine_.notify_worker(worker))
-      lease->waker.wake_up();
+      lease->waker_.wake_up();
   }
 
-  /** @brief 最后一个搜索者入睡前查全局及可窃取工作，避免已有工作无人搜索。 */
+  /**
+   * @brief 最后一个搜索者入睡前查全局及可窃取工作，避免已有工作无人搜索。
+   * @details 队列查空持有注册租约；只传出布尔结果，目标唤醒另由自身租约保护。
+   */
   void wake_up_if_work_pending() noexcept {
     if (!global_queue_.empty()) {
       wake_up_one();
       return;
     }
-    for (const auto& registration : registrations_)
-      if (registration.queue && !registration.queue->empty()) {
+    for (const auto& registration : registrations_) {
+      bool has_work;
+      {
+        RegistrationLease lease{registration};
+        has_work = lease && !lease->queue_->empty();
+      }
+      if (has_work) {
         wake_up_one();
         return;
       }
+    }
   }
 
  private:
-  using worker_registration = domain_worker_registration<W>;
-  static constexpr auto registration_closed = worker_registration::closed;
+  using WorkerRegistration = domain_worker_registration_t<W>;
+  static constexpr auto registration_closed = WorkerRegistration::closed;
   static constexpr auto registration_users = registration_closed - 1;
 
   /** @brief 调度器登记的生命周期租约。 */
-  class registration_lease {
+  class RegistrationLease {
    public:
     /** @brief 构造调度器登记的生命周期租约。 */
-    explicit registration_lease(const worker_registration& registration) noexcept {
-      auto users = registration.producers.load(std::memory_order_relaxed);
+    explicit RegistrationLease(const WorkerRegistration& registration) noexcept {
+      auto users = registration.producers_.load(std::memory_order_relaxed);
       while (!(users & registration_closed)) {
-        if (registration.producers.compare_exchange_weak(
+        if (registration.producers_.compare_exchange_weak(
                 users, users + 1, std::memory_order_acquire, std::memory_order_relaxed)) {
           registration_ = &registration;
           break;
@@ -400,20 +410,20 @@ class basic_domain_scheduler {
     }
 
     /** @brief 禁止复制构造调度器登记的生命周期租约。 */
-    registration_lease(const registration_lease&) = delete;
+    RegistrationLease(const RegistrationLease&) = delete;
     /** @brief 禁止复制赋值。 */
-    registration_lease& operator=(const registration_lease&) = delete;
+    RegistrationLease& operator=(const RegistrationLease&) = delete;
     /** @brief 禁止移动构造调度器登记的生命周期租约。 */
-    registration_lease(registration_lease&&) = delete;
+    RegistrationLease(RegistrationLease&&) = delete;
     /** @brief 禁止移动赋值。 */
-    registration_lease& operator=(registration_lease&&) = delete;
+    RegistrationLease& operator=(RegistrationLease&&) = delete;
 
     /** @brief 销毁调度器登记的生命周期租约。 */
-    ~registration_lease() {
+    ~RegistrationLease() {
       if (registration_) {
-        const auto previous = registration_->producers.fetch_sub(1, std::memory_order_release);
+        const auto previous = registration_->producers_.fetch_sub(1, std::memory_order_release);
         if (previous == registration_closed + 1)
-          registration_->producers.notify_all();
+          registration_->producers_.notify_all();
       }
     }
 
@@ -421,45 +431,45 @@ class basic_domain_scheduler {
     explicit operator bool() const noexcept { return registration_ != nullptr; }
 
     /** @brief 访问所引用对象的成员。 */
-    const worker_registration* operator->() const noexcept { return registration_; }
+    const WorkerRegistration* operator->() const noexcept { return registration_; }
 
    private:
-    const worker_registration* registration_{};
+    const WorkerRegistration* registration_{};
   };
 
   /** @brief 关闭工作线程登记入口，并等待生产者借用归还。 */
-  static void close_registration(worker_registration& registration) noexcept {
-    auto users = registration.producers.fetch_or(registration_closed, std::memory_order_acq_rel)
+  static void close_registration(WorkerRegistration& registration) noexcept {
+    auto users = registration.producers_.fetch_or(registration_closed, std::memory_order_acq_rel)
                  | registration_closed;
     while (users & registration_users) {
-      registration.producers.wait(users, std::memory_order_acquire);
-      users = registration.producers.load(std::memory_order_acquire);
+      registration.producers_.wait(users, std::memory_order_acquire);
+      users = registration.producers_.load(std::memory_order_acquire);
     }
   }
 
   /** @brief 发布不可窃取的就绪任务。 */
   void publish_private(std::coroutine_handle<> task,
                        std::size_t worker_id,
-                       const registration_lease& lease,
+                       const RegistrationLease& lease,
                        bool remote) {
     if (closed())
       throw std::logic_error("调度队列已关闭");
     if (remote)
-      lease->private_queue->push(task);
+      lease->private_queue_->push(task);
     else
-      lease->private_queue->push_local(task);
+      lease->private_queue_->push_local(task);
     if (remote && state_machine_.notify_worker(worker_id))
-      lease->waker.wake_up();
+      lease->waker_.wake_up();
   }
 
-  global_ready_queue global_queue_;                /**< 跨线程提交和本地溢出的就绪队列。 */
-  scheduler_state_machine state_machine_;          /**< 工作、搜索、休眠线程的协调状态。 */
-  std::vector<worker_registration> registrations_; /**< 固定大小的本地队列/唤醒端注册表。 */
-  std::mutex registrations_mutex_;                 /**< 仅冷路径注册、注销及关闭使用。 */
-  std::atomic<std::size_t> private_next_{0};       /**< 外部不可窃取提交的轮转起点。 */
+  GlobalReadyQueue global_queue_;                 /**< 跨线程提交和本地溢出的就绪队列。 */
+  SchedulerStateMachine state_machine_;           /**< 工作、搜索、休眠线程的协调状态。 */
+  std::vector<WorkerRegistration> registrations_; /**< 固定大小的本地队列/唤醒端注册表。 */
+  std::mutex registrations_mutex_;                /**< 仅冷路径注册、注销及关闭使用。 */
+  std::atomic<std::size_t> private_next_{0};      /**< 外部不可窃取提交的轮转起点。 */
 };
 
-static_assert(coroutine_scheduler<domain_scheduler>);
+static_assert(coroutine_scheduler<DomainScheduler>);
 }  // namespace faio::runtime::detail
 
 #include "faio/detail/runtime/common/resume_target_impl.hpp"

@@ -10,15 +10,14 @@
 
 namespace faio::detail {
 /** @brief 归还根任务计数。 */
-inline void task_lifetime_service::finish_task() noexcept {
+inline void TaskLifetimeService::finish_task() noexcept {
   const bool finishing_on_owner =
       current_execution_binding() && current_task_lifetime().native_handle() == this;
-  if (finishing_on_owner && counter.try_finish_nonlast())
+  if (finishing_on_owner && counter_.try_finish_nonlast())
     return;
-  auto publisher = completion_
-                       ? runtime_completion_service::completion_publisher_guard{*completion_}
-                       : runtime_completion_service::completion_publisher_guard{};
-  counter.finish_task();
+  auto publisher = completion_ ? RuntimeCompletionService::CompletionPublisherGuard{*completion_}
+                               : RuntimeCompletionService::CompletionPublisherGuard{};
+  counter_.finish_task();
   if (completion_ && !finishing_on_owner)
     completion_->notify_completion();
 }

@@ -12,21 +12,22 @@
 #include <cstddef>
 
 namespace faio::detail {
-enum class resume_submission;
+enum class ResumeSubmission;
 }
 
 namespace faio::runtime::detail {
 /** @brief 固定槽与本次恢复的目标 worker；具体预留和投递由完整运行时实现。 */
-struct resume_reservation {
-  ready_reservation<LOCAL_QUEUE_CAPACITY> slot;
-  std::size_t worker{::faio::detail::no_bound_worker};
+class ResumeReservation {
+ public:
+  ReadyReservation<local_queue_capacity> slot_;
+  std::size_t worker_{::faio::detail::no_bound_worker};
 
   /** @brief 预留后续恢复或提交所需容量。 */
-  void reserve(scheduler_ref scheduler, ::faio::detail::task_scheduling_policy policy);
+  void reserve(SchedulerRef scheduler, ::faio::detail::TaskSchedulingPolicy policy);
   /** @brief 提交已准备的工作。 */
-  void submit(scheduler_ref scheduler,
-              ::faio::detail::task_scheduling_policy policy,
+  void submit(SchedulerRef scheduler,
+              ::faio::detail::TaskSchedulingPolicy policy,
               std::coroutine_handle<> handle,
-              ::faio::detail::resume_submission submission) const;
+              ::faio::detail::ResumeSubmission submission) const;
 };
 }  // namespace faio::runtime::detail

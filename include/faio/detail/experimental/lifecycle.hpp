@@ -23,30 +23,30 @@ namespace faio::experimental {
  * 必须统一启用 C++26 和 FAIO_EXPERIMENTAL_TASK_LIFECYCLE，不能与普通模式混合编译。
  */
 template <class Policy>
-struct lifecycle {
+struct lifecycle_t {
   static_assert(task_lifecycle_policy<Policy> && std::default_initializable<Policy>,
                 "invalid lifecycle policy: requires default construction, void before(), and "
-                "noexcept void after(const faio::task_exit&)");
-  using policy_type = Policy;
+                "noexcept void after(const faio::task_exit_t&)");
+  using PolicyType = Policy;
 };
 
 namespace detail {
 /** @brief 元数据只在常量求值期间存在；运行期核心只接收类型固定的普通描述值。 */
-struct lifecycle_annotation_selection {
-  std::meta::info policy{};
-  std::size_t count{};
+struct lifecycle_annotation_selection_t {
+  std::meta::info policy_{};
+  std::size_t count_{};
 };
 
 /** @brief 选择当前协程的策略标签，其他注解不参与生命周期处理。 */
-consteval lifecycle_annotation_selection select_lifecycle_annotation(std::meta::info entity) {
-  lifecycle_annotation_selection selection;
+consteval lifecycle_annotation_selection_t select_lifecycle_annotation(std::meta::info entity) {
+  lifecycle_annotation_selection_t selection;
   if (!std::meta::is_function(entity))
     return selection;
   for (const auto annotation : std::meta::annotations_of(entity)) {
     const auto type = std::meta::type_of(annotation);
-    if (std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^lifecycle) {
-      selection.policy = std::meta::template_arguments_of(type).front();
-      ++selection.count;
+    if (std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^lifecycle_t) {
+      selection.policy_ = std::meta::template_arguments_of(type).front();
+      ++selection.count_;
     }
   }
   return selection;
@@ -57,17 +57,17 @@ consteval lifecycle_annotation_selection select_lifecycle_annotation(std::meta::
  * @details current_function 必须作为普通值实参传入；若作为模板实参，会在声明处
  * 求值，无法再识别原函数。substitute 生成具体工厂，extract 只输出签名固定的函数指针。
  */
-consteval faio::detail::task_lifecycle_configuration task_lifecycle_hooks_for(
+consteval faio::detail::task_lifecycle_configuration_t task_lifecycle_hooks_for(
     std::meta::info entity) {
   const auto selection = select_lifecycle_annotation(entity);
-  if (selection.count == 0)
+  if (selection.count_ == 0)
     return {};
-  if (selection.count != 1)
+  if (selection.count_ != 1)
     throw "duplicate lifecycle annotation";
   const auto factory = std::meta::substitute(^^faio::detail::make_default_task_lifecycle,
                                              {
-                                                 selection.policy});
-  return {std::meta::extract<faio::detail::task_lifecycle_factory>(factory)};
+                                                 selection.policy_});
+  return {std::meta::extract<faio::detail::TaskLifecycleFactory>(factory)};
 }
 }  // namespace detail
 }  // namespace faio::experimental

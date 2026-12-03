@@ -21,13 +21,13 @@ decltype(auto) get_awaiter(T&& value) {
 }
 }  // namespace detail
 template <class T>
-using awaitable_result_t = decltype(detail::get_awaiter(std::declval<T>()).await_resume());
+using AwaitableResultT = decltype(detail::get_awaiter(std::declval<T>()).await_resume());
 /**  @brief IO awaitable 必须通过 expected 明确返回结果或错误。 */
-template <class A, class result_type>
+template <class A, class ResultType>
 concept io_awaitable_of = requires(A&& operation) {
   { detail::get_awaiter(std::forward<A>(operation)).await_ready() } -> std::convertible_to<bool>;
   {
     detail::get_awaiter(std::forward<A>(operation)).await_resume()
-  } -> std::same_as<expected<result_type>>;
+  } -> std::same_as<Expected<ResultType>>;
 };
 }  // namespace faio::io

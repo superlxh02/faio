@@ -71,8 +71,9 @@ inline constexpr yield_if_needed_t yield_if_needed() noexcept {
 namespace detail {
 /** @brief 保存属性快照的立即完成 awaiter，无挂起与调度成本。 */
 template <class T>
-struct query_awaiter {
-  T value; /**< promise 在 await_transform 中提供的属性副本，恢复时直接返回。 */
+class QueryAwaiter {
+ public:
+  T value_; /**< promise 在 await_transform 中提供的属性副本，恢复时直接返回。 */
 
   /** @brief 挂起前检查：属性查询已经就绪，始终立即完成。 */
   bool await_ready() const noexcept { return true; }
@@ -81,14 +82,15 @@ struct query_awaiter {
   void await_suspend(std::coroutine_handle<>) const noexcept {}
 
   /** @brief 恢复时：返回先前保存的属性快照。 */
-  T await_resume() noexcept { return std::move(value); }
+  T await_resume() noexcept { return std::move(value_); }
 };
 
 /**
  * @brief 动态查询当前工作线程编号，不保存 worker_id。
  * 任务迁移后编号可能改变，因此不能将它缓存为任务的永久属性。
  */
-struct worker_id_awaiter {
+class WorkerIdAwaiter {
+ public:
   /** @brief 挂起前检查：属性查询已经就绪，始终立即完成。 */
   bool await_ready() const noexcept { return true; }
 
@@ -101,10 +103,11 @@ struct worker_id_awaiter {
 
 /** @brief 主动让出操作：保存恢复上下文，挂起后让运行时重新安排执行。 */
 template <class S>
-struct basic_yield_awaiter {
-  basic_resume_target<S> scheduler;  /**< 捕获调度器及有效约束，恢复目标不依赖完成线程 TLS。 */
-  task_tracker* scope;               /**< 按值保存恢复时的外层任务组借用。 */
-  const std::stop_token* stop_token; /**< 借用 promise 内的令牌，避免构造和析构令牌副本。 */
+class BasicYieldAwaiter {
+ public:
+  BasicResumeTarget<S> scheduler_;    /**< 捕获调度器及有效约束，恢复目标不依赖完成线程 TLS。 */
+  TaskTracker* scope_;                /**< 按值保存恢复时的外层任务组借用。 */
+  const std::stop_token* stop_token_; /**< 借用 promise 内的令牌，避免构造和析构令牌副本。 */
 
   /** @brief 挂起前检查：主动让出总需要重新排队。 */
   bool await_ready() const noexcept { return false; }
@@ -113,23 +116,25 @@ struct basic_yield_awaiter {
    * @brief 把当前协程重新入队，让调度器执行其他就绪任务。
    * 挂起时：重新投递当前句柄，具体 worker 和执行时机由调度器决定。
    */
-  void await_suspend(std::coroutine_handle<> h) const { scheduler.schedule_cooperative_yield(h); }
+  void await_suspend(std::coroutine_handle<> h) const { scheduler_.schedule_cooperative_yield(h); }
 
   /** @brief 恢复时：重建当前任务组及停止令牌，再继续用户代码。 */
   void await_resume() const noexcept {
-    current_thread_context().task_ctx.scope = scope;
-    current_thread_context().task_ctx.stop_token = *stop_token;
+    current_thread_context().task_ctx_.scope_ = scope_;
+    current_thread_context().task_ctx_.stop_token_ = *stop_token_;
   }
 };
 
 /** @brief 使用本轮实际恢复的共享预算；直接等待的所有父子 task 消耗同一份额度。 */
 template <class S>
-struct basic_yield_if_needed_awaiter {
-  const task_context* context; /**< 借用当前 promise 的任务属性；预算与调度器不保存在任务帧中。 */
+class BasicYieldIfNeededAwaiter {
+ public:
+  const task_context_t*
+      context_; /**< 借用当前 promise 的任务属性；预算与调度器不保存在任务帧中。 */
 
   /** @brief 挂起前检查：递减预算，非零时立即完成，归零时进入重新排队路径。 */
   bool await_ready() noexcept {
-    auto& remaining = current_thread_context().poll.remaining;
+    auto& remaining = current_thread_context().poll_.remaining_;
     if (remaining != 0)
       --remaining;
     return remaining != 0;
@@ -142,10 +147,10 @@ struct basic_yield_if_needed_awaiter {
 
   /** @brief 恢复时：重置预算并恢复任务上下文；立即完成路径也会调用本接口。 */
   void await_resume() const noexcept {
-    auto& remaining = current_thread_context().poll.remaining;
+    auto& remaining = current_thread_context().poll_.remaining_;
     if (remaining == 0)
       remaining = cooperative_budget_limit;
-    restore_task_context(*context);
+    restore_task_context(*context_);
   }
 };
 }  // namespace detail

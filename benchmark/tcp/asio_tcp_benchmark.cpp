@@ -7,12 +7,16 @@
 #include <asio/co_spawn.hpp>
 #include <asio/detached.hpp>
 #include <asio/use_awaitable.hpp>
-#include "faio/log/logger.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <iostream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 using asio::ip::tcp;
 using asio::awaitable;
@@ -22,8 +26,8 @@ using asio::use_awaitable;
 
 namespace {
 /** @brief 处理 Asio 基准连接的字节回显或 HTTP 响应。 */
-auto handle_session(tcp::socket socket) -> awaitable<void> {
-  std::array<char, 8192> buf{};
+auto handle_session(tcp::socket socket, bool echo) -> awaitable<void> {
+  std::array<char, 65536> buf{};
   std::string request_buffer;
   request_buffer.reserve(4096);
 
@@ -36,12 +40,20 @@ auto handle_session(tcp::socket socket) -> awaitable<void> {
       "hello benchmark\n";
 
   try {
+    socket.set_option(tcp::no_delay{true});
     while (true) {
       std::size_t n = co_await socket.async_read_some(asio::buffer(buf), use_awaitable);
       if (n == 0) {
         break;
       }
 
+      if (echo) {
+        co_await asio::async_write(socket, asio::buffer(buf.data(), n), use_awaitable);
+        continue;
+      }
+
+      if (request_buffer.size() + n > buf.size())
+        co_return;
       request_buffer.append(buf.data(), n);
       while (true) {
         auto pos = request_buffer.find("\r\n\r\n");
@@ -62,21 +74,21 @@ auto handle_session(tcp::socket socket) -> awaitable<void> {
 }
 
 /** @brief 接受 Asio 连接并启动独立会话协程。 */
-auto listener(tcp::acceptor acceptor) -> awaitable<void> {
+auto listener(tcp::acceptor acceptor, bool echo) -> awaitable<void> {
   try {
     while (true) {
       tcp::socket socket = co_await acceptor.async_accept(use_awaitable);
-      co_spawn(acceptor.get_executor(), handle_session(std::move(socket)), detached);
+      co_spawn(acceptor.get_executor(), handle_session(std::move(socket), echo), detached);
     }
   } catch (const std::exception& e) {
-    faio::log::logger().error("asio listener error: {}", e.what());
+    std::cerr << "asio listener error: " << e.what() << '\n';
   }
   co_return;
 }
-}
+}  // namespace
 
 /** @brief 解析参数并启动 Asio TCP 回显或 HTTP 基准服务。 */
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   std::string host = "0.0.0.0";
   uint16_t port = 18082;
   if (argc > 1) {
@@ -89,8 +101,11 @@ int main(int argc, char** argv) {
   asio::io_context io;
   tcp::endpoint endpoint(asio::ip::make_address(host), port);
   tcp::acceptor acceptor(io, endpoint);
-  faio::log::logger().info("asio tcp benchmark listening on {}:{}", host, port);
-  co_spawn(io, listener(std::move(acceptor)), detached);
+  const bool echo = argc > 4 && std::string_view{argv[4]} == "echo";
+  std::cout << "asio tcp benchmark listening on " << host << ':' << port
+            << " mode=" << (echo ? "echo" : "http") << " nodelay=1\n"
+            << std::flush;
+  co_spawn(io, listener(std::move(acceptor), echo), detached);
 
   const std::size_t workers = argc > 3 ? std::max(1ul, std::strtoul(argv[3], nullptr, 10)) : 4;
   std::vector<std::thread> pool;
@@ -105,4 +120,7 @@ int main(int argc, char** argv) {
     }
   }
   return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
 }

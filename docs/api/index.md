@@ -68,8 +68,8 @@
 | 任务组 | [task_group](task_group.md) |
 | 序列与调度 | [with_stream](with_stream.md) · [for_each_concurrent](for_each_concurrent.md) · [on](on.md) · [serial_domain](serial_domain.md) · [shared_task](shared_task.md) |
 
-结果类型 `task_outcome`、`group_result`、`select_result` 的字段见 [任务终态与结果类型](tasks.md#任务终态与结果类型)。
+结果类型 `TaskOutcome`、`group_result_t`、`select_result_t` 的字段见 [任务终态与结果类型](tasks.md#任务终态与结果类型)。
 
 ## 返回值
 
-`task<T>` 在 `co_await` 之后交付 `T`。网络与文件接口用 `expected<T>` 表示成功或失败，先检查再取值。等待器类型不必显式写出，用 `auto` 接住操作。第一次使用先看 [快速开始](../getting-started.md)；错误、进度和取消规则见 [错误与日志](errors.md)。
+`Task<T>` 在 `co_await` 之后交付 `T`。网络与文件接口用 `Expected<T>` 表示成功或失败，先检查再取值。等待器类型不必显式写出，用 `auto` 接住操作。第一次使用先看 [快速开始](../getting-started.md)；错误、进度和取消规则见 [错误与日志](errors.md)。

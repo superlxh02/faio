@@ -10,32 +10,32 @@
 
 namespace faio::io::detail {
 /**  @brief 组合 read_exact/write_all 的方向租约；持有资源，销毁自动释放 gate。 */
-class direction_lease {
+class DirectionLease {
  public:
   /** @brief 构造 I/O 方向独占租约。 */
-  direction_lease(resource_ptr resource, interest interest, void* owner) noexcept
+  DirectionLease(ResourcePtr resource, Interest interest, void* owner) noexcept
       : resource_(std::move(resource)), interest_(interest), owner_(owner) {}
 
   /** @brief 禁止复制构造 I/O 方向独占租约。 */
-  direction_lease(const direction_lease&) = delete;
+  DirectionLease(const DirectionLease&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  direction_lease& operator=(const direction_lease&) = delete;
+  DirectionLease& operator=(const DirectionLease&) = delete;
 
   /** @brief 移动构造 I/O 方向独占租约。 */
-  direction_lease(direction_lease&& other) noexcept
+  DirectionLease(DirectionLease&& other) noexcept
       : resource_(std::move(other.resource_)), interest_(other.interest_), owner_(other.owner_) {}
 
   /** @brief 销毁 I/O 方向独占租约。 */
-  ~direction_lease() {
-    if (resource_ && resource_->owner)
-      resource_->owner->unreserve(*resource_, interest_, owner_);
+  ~DirectionLease() {
+    if (resource_ && resource_->owner_)
+      resource_->owner_->unreserve(*resource_, interest_, owner_);
   }
 
  private:
-  resource_ptr resource_; /**< 共享资源控制块的租约，在挂起期间保持句柄身份及所属 I/O 域不变。 */
-  interest interest_;     /**< 当前等待或预留关注的读写方向集合。 */
-  void* owner_;           /**< 组合操作的稳定身份，用于验证读写方向的排他预留。 */
+  ResourcePtr resource_; /**< 共享资源控制块的租约，在挂起期间保持句柄身份及所属 I/O 域不变。 */
+  Interest interest_;    /**< 当前等待或预留关注的读写方向集合。 */
+  void* owner_;          /**< 组合操作的稳定身份，用于验证读写方向的排他预留。 */
 };
 
 /**
@@ -48,52 +48,52 @@ class direction_lease {
  *          所以取消、异常和正常返回都先释放方向，再归还最后资源租约。
  *          对外取得方向租约仍返回持有资源所有权的 direction_lease，保持原所有权语义。
  */
-class borrowed_direction_lease {
+class BorrowedDirectionLease {
  public:
   /** @brief 构造借用的 I/O 方向租约。 */
-  borrowed_direction_lease(resource_state& resource, interest interest, void* owner) noexcept
+  BorrowedDirectionLease(ResourceState& resource, Interest interest, void* owner) noexcept
       : resource_(resource), interest_(interest), owner_(owner) {}
 
   /** @brief 禁止复制构造借用的 I/O 方向租约。 */
-  borrowed_direction_lease(const borrowed_direction_lease&) = delete;
+  BorrowedDirectionLease(const BorrowedDirectionLease&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  borrowed_direction_lease& operator=(const borrowed_direction_lease&) = delete;
+  BorrowedDirectionLease& operator=(const BorrowedDirectionLease&) = delete;
 
   /** @brief 销毁借用的 I/O 方向租约。 */
-  ~borrowed_direction_lease() {
-    if (auto* domain = resource_.owner.get())
+  ~BorrowedDirectionLease() {
+    if (auto* domain = resource_.owner_.get())
       domain->unreserve(resource_, interest_, owner_);
   }
 
  private:
-  resource_state& resource_; /**< 只借用地址；创建处的协程参数持续持有强引用租约。 */
-  interest interest_;        /**< 不更改方向排他范围和释放的线性化点。 */
-  void* owner_;              /**< 无论首操作是否取得方向，都只释放匹配的身份。 */
+  ResourceState& resource_; /**< 只借用地址；创建处的协程参数持续持有强引用租约。 */
+  Interest interest_;       /**< 不更改方向排他范围和释放的线性化点。 */
+  void* owner_;             /**< 无论首操作是否取得方向，都只释放匹配的身份。 */
 };
 
 /** @brief 为组合 IO 取得指定方向的 RAII 预留租约。 */
-inline expected<direction_lease> reserve_direction(resource_ptr resource,
-                                                   interest interest,
-                                                   void* owner) noexcept {
+inline Expected<DirectionLease> reserve_direction(ResourcePtr resource,
+                                                  Interest interest,
+                                                  void* owner) noexcept {
   if (!resource)
     return std::unexpected{make_error(EBADF)};
-  if (!resource->owner) {
-    auto context = io_context::current();
+  if (!resource->owner_) {
+    auto context = IoContext::current();
     if (!context)
       return std::unexpected{make_error(ECANCELED)};
     try {
-      context.domain()->bind(resource);
+      ::faio::io::detail::context_domain(context)->bind(resource);
     } catch (const std::system_error& error) {
-      if (error.code().value() != EXDEV || !resource->owner)
+      if (error.code().value() != EXDEV || !resource->owner_)
         return std::unexpected{make_error(error.code().value())};
     } catch (...) {
       return std::unexpected{make_error(ENOMEM)};
     }
   }
-  if (auto result = resource->owner->reserve(*resource, interest, owner); !result)
+  if (auto result = resource->owner_->reserve(*resource, interest, owner); !result)
     return std::unexpected{result.error()};
-  return direction_lease{std::move(resource), interest, owner};
+  return DirectionLease{std::move(resource), interest, owner};
 }
 
 }  // namespace faio::io::detail

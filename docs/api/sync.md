@@ -8,14 +8,14 @@
 
 | 类别 | 接口 | 行为 |
 | --- | --- | --- |
-| 同步原语 | `mutex` | `lock()`、`unlock()`、`try_lock()`、`scoped_lock()`；保护共享状态 |
-| | `condition_variable` | `wait(mutex, predicate)`、`notify_one()`、`notify_all()`；等待期间释放锁 |
-| | `semaphore` | `acquire()`、`try_acquire()`、`release()`；并发配额与限流 |
-| | `latch` | `count_down()`、`wait()`；一次性倒计数 |
-| | `barrier` | `arrive_and_wait()`；多个参与者分轮同步 |
-| | `mpsc<T>::make(capacity)` | 有界多生产者单消费者通道；容量必须大于零 |
-| MPSC 操作 | `sender.send(value)` | 队列满时挂起，完成结果为 `expected<void>` |
+| 同步原语 | `Mutex` | `lock()`、`unlock()`、`try_lock()`、`scoped_lock()`；保护共享状态 |
+| | `ConditionVariable` | `wait(mutex, predicate)`、`notify_one()`、`notify_all()`；等待期间释放锁 |
+| | `Semaphore` | `acquire()`、`try_acquire()`、`release()`；并发配额与限流 |
+| | `Latch` | `count_down()`、`wait()`；一次性倒计数 |
+| | `Barrier` | `arrive_and_wait()`；多个参与者分轮同步 |
+| | `Mpsc<T>::make(capacity)` | 有界多生产者单消费者通道；容量必须大于零 |
+| MPSC 操作 | `sender.send(value)` | 队列满时挂起，完成结果为 `Expected<void>` |
 | | `sender.try_send(value)` | 队列满返回 `false`，通道关闭返回错误 |
-| | `receiver.recv()` | 队列空时挂起，完成结果为 `expected<T>` |
+| | `receiver.recv()` | 队列空时挂起，完成结果为 `Expected<T>` |
 | | `receiver.try_recv()` | 暂时为空返回 `nullopt`，与通道关闭不同 |
 | | `sender.close()` / `receiver.close()` | 释放端点并触发关闭协议 |

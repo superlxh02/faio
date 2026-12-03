@@ -7,9 +7,10 @@ import FAIO_IMPORT_MODULE;
 #if defined(FAIO_IMPORT_HAS_TASK)
 namespace {
 
-struct completed_coroutine {
-  struct promise_type {
-    completed_coroutine get_return_object() noexcept { return {}; }
+struct completed_coroutine_t {
+  class promise_type {
+   public:
+    completed_coroutine_t get_return_object() noexcept { return {}; }
 
     std::suspend_never initial_suspend() noexcept { return {}; }
 
@@ -21,7 +22,7 @@ struct completed_coroutine {
   };
 };
 
-completed_coroutine check_coroutine(int& result) {
+completed_coroutine_t check_coroutine(int& result) {
   co_await std::suspend_never{};
   result = 42;
   co_return;
@@ -29,11 +30,11 @@ completed_coroutine check_coroutine(int& result) {
 
 static_assert(sizeof(std::coroutine_handle<>) > 0);
 
-faio::task<int> value() {
+faio::Task<int> value() {
   co_return 42;
 }
 
-faio::task<int> nested() {
+faio::Task<int> nested() {
   const auto [left, right] = co_await faio::join(value(), value());
   co_return (left + right) / 2;
 }
@@ -57,11 +58,11 @@ int main() {
 #endif
 
 #if defined(FAIO_IMPORT_COMMON)
-  const faio::expected<int> expected{42};
+  const faio::Expected<int> expected{42};
   if (!expected || *expected != 42)
     return 1;
 #elif defined(FAIO_IMPORT_IO)
-  const faio::io::memory_stream stream;
+  const faio::io::MemoryStream stream;
   if (!stream.bytes().empty())
     return 1;
 #elif defined(FAIO_IMPORT_STDIO)
@@ -71,43 +72,43 @@ int main() {
   if (!faio::block_on(stream.flush()))
     return 1;
 #elif defined(FAIO_IMPORT_NET)
-  static_assert(requires(faio::io::io_context context) {
-    faio::net::tcp_listener::bind("127.0.0.1:0");
-    faio::net::udp_socket::bind(context, "127.0.0.1:0");
-    faio::net::tcp_stream::connect(context, "localhost:80");
+  static_assert(requires(faio::io::IoContext context) {
+    faio::net::TcpListener::bind("127.0.0.1:0");
+    faio::net::UdpSocket::bind(context, "127.0.0.1:0");
+    faio::net::TcpStream::connect(context, "localhost:80");
   });
 #if !defined(_WIN32)
-  static_assert(requires(faio::io::io_context context) {
-    faio::net::unix::endpoint::pathname("/tmp/faio-import.sock");
-    faio::net::unix::unix_listener::bind("/tmp/faio-import.sock", context);
-    faio::net::unix::unix_stream::connect(context, "/tmp/faio-import.sock");
-    faio::net::unix::unix_datagram::bind("/tmp/faio-import.sock", context);
+  static_assert(requires(faio::io::IoContext context) {
+    faio::net::unix::Endpoint::pathname("/tmp/faio-import.sock");
+    faio::net::unix::UnixListener::bind("/tmp/faio-import.sock", context);
+    faio::net::unix::UnixStream::connect(context, "/tmp/faio-import.sock");
+    faio::net::unix::UnixDatagram::bind("/tmp/faio-import.sock", context);
   });
 #endif
-  const auto address = faio::net::endpoint::parse("127.0.0.1", 42);
+  const auto address = faio::net::Endpoint::parse("127.0.0.1", 42);
   if (!address || address->port() != 42)
     return 1;
 #elif defined(FAIO_IMPORT_FS)
-  const faio::fs::path path{"."};
+  const faio::fs::Path path{"."};
   if (path.empty())
     return 1;
 #elif defined(FAIO_IMPORT_SYNC)
-  faio::sync::mutex mutex;
+  faio::sync::Mutex mutex;
   if (!mutex.try_lock())
     return 1;
   mutex.unlock();
 #elif defined(FAIO_IMPORT_TIME)
-  static_assert(faio::time::missed_tick_behavior::BURST != faio::time::missed_tick_behavior::SKIP);
+  static_assert(faio::time::MissedTickBehavior::BURST != faio::time::MissedTickBehavior::SKIP);
 #elif defined(FAIO_IMPORT_LOG)
-  if (faio::log::logger().get_level() != faio::log::level::info)
+  if (faio::log::logger().get_level() != faio::log::Level::INFO)
     return 1;
-  faio::log::set_level(faio::log::level::off);
+  faio::log::set_level(faio::log::Level::OFF);
   faio::log::info("imported logger {}", 42);
-  faio::log::set_level(faio::log::level::info);
+  faio::log::set_level(faio::log::Level::INFO);
 #elif defined(FAIO_IMPORT_TLS)
-  if (!faio::tls::server_name::parse("localhost"))
+  if (!faio::tls::ServerName::parse("localhost"))
     return 1;
 #elif defined(FAIO_IMPORT_PROCESS)
-  const faio::process::command command{"unused-command"};
+  const faio::process::Command command{"unused-command"};
 #endif
 }

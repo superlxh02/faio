@@ -14,7 +14,7 @@ namespace faio::runtime::detail {
  * @brief 整个 runtime 的根任务计数，与 block_on 的局部 task_tracker 分开。
  * 等待中的根任务即使不在就绪队列里，也必须阻止运行时提前关闭。
  */
-class root_task_counter {
+class RootTaskCounter {
  public:
   /** @brief 投递前增加计数，确保在其他线程立即完成的任务也被计入生命周期。 */
   void register_task() noexcept { active_tasks_.fetch_add(1, std::memory_order_relaxed); }

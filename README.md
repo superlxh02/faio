@@ -1,14 +1,114 @@
-# faio · Fast Async IO
+<div align="center">
+
+<img src=".github/site/assets/favicon.svg" width="84" height="84" alt="faio logo" />
+
+# faio
+
+**基于现代 C++ 的高性能跨平台异步 I/O 运行时**
+
+[![C++23](https://img.shields.io/badge/C%2B%2B-23-5061cf?style=flat-square&logo=cplusplus&logoColor=white)](docs/getting-started.md)
+[![C++20 Modules](https://img.shields.io/badge/C%2B%2B20-Modules-7c3aed?style=flat-square)](cxx-module/README.md)
+[![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-12a594?style=flat-square)](docs/getting-started.md)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
+
+[官网主页](https://superlxh02.github.io/faio/) · [快速开始](docs/getting-started.md) · [认识 faio](docs/learn-faio.md) · [专题](docs/topics/index.md) · [API 文档](docs/api/index.md) · [API 查询](https://superlxh02.github.io/faio/api/)
 
 **简体中文** | [English](README_EN.md)
 
-[项目主页](https://superlxh02.github.io/faio/) · [快速开始](docs/getting-started.md) · [认识 faio](docs/learn-faio.md) · [API 介绍](docs/api/index.md) · [API 查询](https://superlxh02.github.io/faio/api/)
+</div>
 
-faio 是一个 C++23 异步 I/O 库，默认以头文件形式提供。网络、文件、定时器和同步原语都以协程接口暴露，业务代码直接 `co_await`，调度与 I/O 由运行时处理。Linux 后端支持 epoll 与 io_uring，macOS 使用 kqueue，Windows 使用 IOCP；后端在编译期选定，上层代码无需平台分支。许可证为 Apache-2.0。
+`faio` 统一使用 `faio::Task<T>` 协程异步任务组织代码，提供运行时调度、结构化并发、网络、文件、同步原语与错误处理能力。默认以头文件形式提供，同时支持 C++20 模块导入。
 
-## 快速开始
+底层在编译期自动适配各平台 I/O 后端：Linux 支持 `io_uring` 与 `epoll`，macOS 使用 `kqueue`，Windows 使用 `IOCP`。
 
-工具链和依赖安装见[快速开始](docs/getting-started.md)。Linux 上只编 `quickstart` 的最短路径：
+## 核心特性
+
+- **统一协程模型**：以惰性、移动独占的 `faio::Task<T>` 为调度基本单元，通过 `co_await` 挂起与对称转移无栈调度，无需手写回调链。
+- **基于 Proactor 模型**：跨平台采用一致的异步完成语义接口（Linux `io_uring` / `epoll`、macOS `kqueue`、Windows `IOCP`）。
+- **多线程工作窃取调度器**：支持 `MULTI_THREAD`（工作窃取）与 `CURRENT_THREAD` 两种运行模式，充分利用多核并行并支持细粒度调度属性配置。
+- **同步接口异步化**：通过 `spawn_blocking` 阻塞池与 `AwaiterFacade`，将同步阻塞函数与外部异步回调接入 `faio::Task<T>` 体系。
+- **结构化并发与协同取消**：提供 `join`、`join_all`、`select`、`scope`、`task_group` 等组合器，支持 `std::stop_token` 协作取消与优雅停机。
+- **开箱即用的基础设施**：内置 TCP / UDP / Unix 域套接字、异步文件与目录、协程同步原语、`Expected<T>` + `faio::match`、OpenSSL TLS 与异步子进程。
+
+## 代码一览
+
+```cpp
+#include <faio/faio.hpp>
+
+faio::Task<void> hello() {
+    co_await faio::stdio::println("Hello, world!");
+    co_return;
+}
+
+int main() {
+    faio::block_on(hello());
+}
+```
+
+<details>
+<summary>查看更多写法：并发组合 / C++20 模块 / C++26 实验入口</summary>
+
+**并发组合示例**
+
+```cpp
+#include <chrono>
+#include <faio/faio.hpp>
+
+faio::Task<int> delayed_value(int value) {
+    co_await faio::time::sleep(std::chrono::milliseconds{10});
+    co_return value;
+}
+
+faio::Task<int> sum() {
+    auto [left, right] = co_await faio::join(delayed_value(20), delayed_value(22));
+    co_return left + right;
+}
+
+int main() {
+    const int result = faio::block_on(sum());
+    return result == 42 ? 0 : 1;
+}
+```
+
+**C++20 模块版**：将 `#include <faio/faio.hpp>` 替换为 `import faio;`，其余代码不变，无需额外包含 `<coroutine>`。按功能拆分的子模块入口见 [cxx-module/README.md](cxx-module/README.md)。
+
+**C++26 实验入口（无 `main` 函数 + 运行时注解配置，需 Linux + GCC 16.1 + C++26）**
+
+```cpp
+#include <meta>
+import faio.experimental;
+#include <faio-module/entry.hpp>
+
+[[= faio::experimental::main(app)]]
+[[= faio::experimental::runtime_options_t{
+    .mode_ = faio::runtime::Mode::MULTI_THREAD,
+    .workers_ = 4,
+    .max_blocking_threads_ = 16,
+    .blocking_keep_alive_ms_ = 5000,
+    .blocking_queue_limit_ = 1024}]]
+faio::Task<int> app(int, char**) {
+    co_await faio::stdio::println("Hello, world!");
+    co_return 0;
+}
+```
+
+</details>
+
+## 模块与能力
+
+| 模块 | 能力概述 | 文档 |
+| --- | --- | --- |
+| **Task 与并发组合** | `Task<T>`、`spawn`、`join`、`select`、`scope`、`task_group`、`SerialDomain`、`SharedTask` | [专题](docs/topics/concurrency.md) · [API](docs/api/tasks.md) |
+| **运行时与桥接** | 单线程 / 多线程工作窃取、阻塞池（`spawn_blocking`）、`AwaiterFacade`、优雅停机 | [桥接](docs/topics/bridging.md) · [停机](docs/topics/shutdown.md) |
+| **网络与 TLS** | TCP、UDP、Unix 域套接字、异步 DNS 解析、OpenSSL TLS（`FAIO_ENABLE_TLS`） | [网络](docs/api/network.md) · [TLS](docs/api/tls.md) |
+| **文件与标准流** | 异步文件与目录操作、缓冲流适配器、协程 `stdio` 格式化读写 | [文件](docs/api/filesystem.md) · [标准流](docs/api/stdio.md) |
+| **同步与定时** | 定时器、I/O 超时、互斥锁、条件变量、信号量、闩、屏障与有界 MPSC 通道 | [同步专题](docs/topics/sync.md) · [时间](docs/api/time.md) |
+| **错误与模式匹配** | `Expected<T>`（`std::expected`）、`faio::match` 模式匹配、部分进度与日志 | [错误专题](docs/topics/errors.md) · [匹配](docs/api/match.md) |
+| **异步进程与实验层** | 异步子进程（`FAIO_ENABLE_PROCESS`）、C++26 注解入口与 `stdexec` 互操作 | [进程](docs/api/process.md) · [实验层](docs/api/experimental.md) |
+
+## 快速构建
+
+以下以 Linux 为例编译并运行 `quickstart`（macOS、Windows 依赖与工具链配置见[快速开始](docs/getting-started.md)）：
 
 ```sh
 sudo apt install -y libspdlog-dev
@@ -20,87 +120,37 @@ cmake --build --preset linux-main-release --target quickstart
 ./target/cmake-build-linux-main-release/examples/quickstart
 ```
 
-构建产物统一放在 `target/` 下：CMake 写入 `target/cmake-build-<preset>/`，Bazel 写入 `target/bazel/`，xmake 写入 `target/xmake/`，Rust 对照基准写入 `target/cargo/`。
+<details>
+<summary>Bazel、xmake 构建与 CMake 预设选项</summary>
 
-macOS 和 Windows 的完整步骤（vcpkg 依赖、工具链和预设选择）见[快速开始](docs/getting-started.md)。
+### Bazel（9.2.0）与 xmake（3.0.1+）
 
-## 最小示例
-
-下面这段程序启动两个定时任务，等两者都完成后把结果相加。`block_on` 在调用线程上驱动运行时，直到协程返回：
-
-```cpp
-#include <chrono>
-#include <faio/faio.hpp>
-
-faio::task<int> delayed_value(int value) {
-    co_await faio::time::sleep(std::chrono::milliseconds{10});
-    co_return value;
-}
-
-faio::task<int> sum() {
-    auto [left, right] = co_await faio::join(delayed_value(20), delayed_value(22));
-    co_return left + right;
-}
-
-int main() {
-    const int result = faio::block_on(sum());
-    return result == 42 ? 0 : 1;
-}
-```
-
-使用模块版时，把 `#include <faio/faio.hpp>` 换成 `import faio;`，其余代码不变。两种入口都会包含构建时启用的 TLS 与异步进程接口；模块使用协程时无需额外包含 `<coroutine>`。按功能导入的模块见[faio 模块支持](cxx-module/README.md)。
-
-## Bazel 与 xmake
-
-两套构建系统都提供头文件接入和 faio 模块支持，二者共用 `include/faio/` 的实现。Bazel 锁定 9.2.0，`CC` 需指向支持 C++ 模块的 Clang 发行版：
+两套构建都支持纯头文件和模块两种形态，共用 `include/faio/` 实现：
 
 ```sh
+# Bazel（将 CC 指向支持 C++ 模块的 Clang）
 export CC="$(command -v clang)"
 bazel test --config=faio_headers //...
 bazel test --config=faio_modules --config=faio_tls --config=faio_process //...
-```
-
-`quickstart_module` 只需 `import faio;`，沿用同一套 Clang 工具链：
-
-```sh
 bazel run --config=faio_modules //examples:quickstart_module
 ```
 
-xmake 需要 3.0.1 或更新版本。下面的命令在 macOS 上选择 Homebrew LLVM，Linux 开发容器里换成 `/usr/sbin/clang++`：
-
 ```sh
+# xmake（macOS Homebrew LLVM 示例，Linux 容器中使用 /usr/sbin/clang++）
 faio_cxx="$(brew --prefix llvm)/bin/clang++"
 xmake f -c -y -m release --toolchain=clang \
   --cxx="$faio_cxx" --ld="$faio_cxx" --faio_modules=y
 xmake test -j 4
-```
-
-配置完成后运行同一个模块示例：
-
-```sh
 xmake run quickstart_module
 ```
 
-只构建纯头文件版时，Bazel 用 `--config=faio_headers`，xmake 去掉 `--faio_modules=y` 后执行 `xmake build quickstart_header`。目标名、下游接入和已知限制见[faio 模块支持](cxx-module/README.md)与[构建与验证命令](docs/getting-started.md#faio-模块支持)。
+构建纯头文件目标时，Bazel 使用 `--config=faio_headers`，xmake 去掉 `--faio_modules=y` 后运行 `xmake build quickstart_header`。所有产物统一写入 `target/`（CMake：`target/cmake-build-<preset>/`，Bazel：`target/bazel/`，xmake：`target/xmake/`，Rust 对照基准：`target/cargo/`）。
 
-## 能力
+### CMake 预设与常用开关
 
-公开接口按用途分组：
+configure、build、test 共用同名预设，每组均包含 `release` 与 `debug`：
 
-| 能力 | 接口 |
-| --- | --- |
-| 任务与并发 | `task`、`spawn`、`join`、`select`、`scope` |
-| 运行时 | 单线程与多线程调度、协作取消、有界阻塞任务服务 |
-| 网络与文件 | TCP、UDP、Unix 网络、异步文件及目录操作 |
-| 时间与同步 | 定时器、超时、互斥锁、信号量、条件变量、有界 MPSC |
-| 可选组件 | OpenSSL TLS、异步进程 |
-| 实验层 | C++26 反射注解入口、stdexec Sender/Receiver 互操作 |
-
-## 构建配置
-
-CMake 的 configure、build、test 使用同名预设，每个预设分 `release` 和 `debug` 两种配置。
-
-| 平台 | 主线 | 全特性 |
+| 平台 | 主线（稳定特性） | 全特性（含实验层） |
 | --- | --- | --- |
 | Linux | `linux-main-*` | `linux-all-*` |
 | macOS | `mac-main-*` | `mac-all-*` |
@@ -108,13 +158,20 @@ CMake 的 configure、build、test 使用同名预设，每个预设分 `release
 | Windows MinGW | `windows-mingw-main-*` | `windows-mingw-all-*` |
 | Windows MSVC | `windows-msvc-main-*` | `windows-msvc-all-*` |
 
-`main` 启用稳定特性，`all` 额外启用实验层。实验层要求 Linux、GCC 16.1.x、匹配的 libstdc++ 16 和 C++26；macOS 和 Windows 的 `all` 预设在配置阶段报告工具链约束。全特性依赖由 `scripts/bootstrap_experimental_deps.py` 准备。
+实验层仅支持 Linux、GCC 16.1.x、配套 libstdc++ 16 与 C++26，依赖通过 `scripts/bootstrap_experimental_deps.py` 准备。常用 CMake 开关：
 
-Linux 后端由 `FAIO_ENABLE_IO_URING` 在编译期选择。`FAIO_ENABLE_TLS`、`FAIO_ENABLE_PROCESS` 分别控制 TLS 与异步进程。`FAIO_BUILD_HEADERS`、`FAIO_BUILD_MODULES` 选择构建形态，后者需要 CMake 3.28+；`FAIO_BUILD_EXAMPLES`、`FAIO_BUILD_TESTS`、`FAIO_BUILD_BENCHMARKS` 控制开发目标，`FAIO_INSTALL` 控制安装导出。
+- `FAIO_ENABLE_IO_URING`：Linux 下编译期切换 `io_uring` 与 `epoll`。
+- `FAIO_ENABLE_TLS`、`FAIO_ENABLE_PROCESS`：启用 OpenSSL TLS 与异步进程。
+- `FAIO_BUILD_HEADERS`、`FAIO_BUILD_MODULES`：选择头文件或模块构建（模块需要 CMake 3.28+）。
+- `FAIO_BUILD_EXAMPLES`、`FAIO_BUILD_TESTS`、`FAIO_BUILD_BENCHMARKS`、`FAIO_INSTALL`：控制示例、测试、基准与安装导出。
 
-## 工程集成
+</details>
 
-头文件方式最直接：安装 spdlog，把 faio 放进依赖目录，然后：
+## 接入项目
+
+### 头文件方式（CMake）
+
+安装 `spdlog` 后，通过 `add_subdirectory` 引入仓库（或安装后使用 `find_package(faio CONFIG REQUIRED)`）：
 
 ```cmake
 set(FAIO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -124,31 +181,33 @@ add_subdirectory(third_party/faio)
 target_link_libraries(my_app PRIVATE faio::faio)
 ```
 
-安装后的消费工程改用 `find_package(faio CONFIG REQUIRED)`。`faio::faio` 目标会传递 C++23、头文件路径、线程库和 spdlog 的链接要求，并携带构建时启用的 TLS 与异步进程依赖。启用可选功能后仍然链接 `faio::faio`，包含 `<faio/faio.hpp>`。
+`faio::faio` 会自动传递 C++23 要求、头文件路径、线程库、`spdlog` 以及构建时启用的 TLS 和进程依赖；启用可选组件后仍只需链接 `faio::faio` 并包含 `<faio/faio.hpp>`。
 
-走模块方式时，构建模块包后使用 `find_package(faioModules CONFIG REQUIRED)` 并链接 `faio::module`。`import faio;` 会导出构建时启用的 TLS 与进程接口，也可以单独导入 `faio.coroutine`、`faio.io`、`faio.net` 等功能模块。Bazel 的下游依赖写作 `//cxx-module:faio`，xmake 写作 `add_deps("faio_module")`。模块对编译器、标准库和构建配置有匹配要求，细节见[faio 模块支持](cxx-module/README.md)。
+### C++20 模块方式
 
-## Docker
+安装模块包后使用 `find_package(faioModules CONFIG REQUIRED)` 并链接 `faio::module`。Bazel 下游依赖 `//cxx-module:faio`，xmake 下游使用 `add_deps("faio_module")`。模块方式要求消费端与构建端的编译器、标准库和配置兼容，细节见 [cxx-module/README.md](cxx-module/README.md)。
 
-仓库提供四个镜像定义：
+<details>
+<summary>Docker 开发与构建镜像</summary>
 
 | 文件 | 用途 |
 | --- | --- |
-| [docker/dev-image.dockerfile](docker/dev-image.dockerfile) | CLion Docker 工具链环境，系统依赖及备用 vcpkg |
-| [docker/duild-all.dockerfile](docker/duild-all.dockerfile) | GCC 16.1，全特性构建 |
-| [docker/build-main.dockerfile](docker/build-main.dockerfile) | Clang 23，稳定特性构建，同时安装 GCC |
-| [Dockerfile](Dockerfile) | 默认全特性构建 |
+| [docker/dev-image.dockerfile](docker/dev-image.dockerfile) | CLion / Dev Container 开发环境（内置 Clang 23、GCC 16.1、Bazel 9.2.0、xmake 3.0.9） |
+| [docker/duild-all.dockerfile](docker/duild-all.dockerfile) | GCC 16.1 全特性构建 |
+| [docker/build-main.dockerfile](docker/build-main.dockerfile) | Clang 23 稳定特性构建 |
+| [Dockerfile](Dockerfile) | 默认全特性构建（与 `duild-all.dockerfile` 一致） |
 
-开发镜像内置 Bazel 9.2.0 和 xmake 3.0.9，三套构建系统可以直接在容器里使用。镜像命令与配置见 [Docker 说明](docker/README.md)。
+完整构建命令与容器配置见 [docker/README.md](docker/README.md)。
 
-## 文档
+</details>
 
-- [快速开始](docs/getting-started.md)：依赖、平台工具链、构建、模块入口与集成。
-- [认识 faio](docs/learn-faio.md)：以 quickstart 和 tcp_echo_server 两个示例介绍入门，另有专题与术语表。
-- [API 介绍](docs/api/index.md)：公共头文件、调用方法与生命周期。
-- [API 查询](docs/api-reference.md)：按类型、函数和重载检索。
-- [文档工具](.github/site/README.md)：本地构建及站点维护。
+## 相关文档
 
-完整程序在 [examples](examples/README.md)，性能基准在 [benchmark](benchmark/README.md)。
+- [快速开始](docs/getting-started.md)：各平台工具链、依赖安装与下游接入步骤。
+- [认识 faio](docs/learn-faio.md)：入门示例教程、核心专题与[术语表](docs/glossary.md)。
+- [API 介绍](docs/api/index.md) · [API 查询](docs/api-reference.md)：公开头文件说明与 Doxygen 检索。
+- [示例程序](examples/README.md) · [性能基准](benchmark/README.md) · [构建脚本](scripts/README.md) · [站点维护](.github/site/README.md)。
+
+## 许可证
 
 [Apache-2.0](LICENSE)

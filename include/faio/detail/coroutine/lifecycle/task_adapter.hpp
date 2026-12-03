@@ -19,39 +19,39 @@ namespace faio {
 namespace detail {
 /** @brief 位于协程体内，未启动就销毁帧时不会构造；after 在结果写入 promise 后执行。 */
 template <task_lifecycle_policy Policy>
-class task_lifecycle_exit_guard {
+class TaskLifecycleExitGuard {
  public:
   /** @brief 借用退出时调用的生命周期策略。 */
-  explicit task_lifecycle_exit_guard(Policy& policy) noexcept : policy_(policy) {}
+  explicit TaskLifecycleExitGuard(Policy& policy) noexcept : policy_(policy) {}
 
   /** @brief 禁止复制退出守卫。 */
-  task_lifecycle_exit_guard(const task_lifecycle_exit_guard&) = delete;
+  TaskLifecycleExitGuard(const TaskLifecycleExitGuard&) = delete;
   /** @brief 禁止复制赋值。 */
-  task_lifecycle_exit_guard& operator=(const task_lifecycle_exit_guard&) = delete;
+  TaskLifecycleExitGuard& operator=(const TaskLifecycleExitGuard&) = delete;
 
   /** @brief 退出作用域时向策略传递任务退出状态。 */
-  ~task_lifecycle_exit_guard() { policy_.after(exit_); }
+  ~TaskLifecycleExitGuard() { policy_.after(exit_); }
 
   /** @brief 记录任务退出原因及异常。 */
-  void fail(task_exit::kind status, std::exception_ptr exception) noexcept {
-    exit_.status = status;
-    exit_.exception = std::move(exception);
+  void fail(task_exit_t::Kind status, std::exception_ptr exception) noexcept {
+    exit_.status_ = status;
+    exit_.exception_ = std::move(exception);
   }
 
  private:
   Policy& policy_;
-  task_exit exit_{};
+  task_exit_t exit_{};
 };
 
 /** @brief 参数按值进入帧；该协程不借用调用 with_lifecycle 的 task 或临时策略对象。 */
 template <class T, class S, class Factory, task_lifecycle_policy Policy>
-  requires std::same_as<std::invoke_result_t<Factory&>, task<T, S>>
-task<T, S> with_lifecycle_factory(Factory factory, Policy policy) {
-  task_lifecycle_exit_guard guard{policy};
+  requires std::same_as<std::invoke_result_t<Factory&>, Task<T, S>>
+Task<T, S> with_lifecycle_factory(Factory factory, Policy policy) {
+  TaskLifecycleExitGuard guard{policy};
   try {
     policy.before();
   } catch (...) {
-    guard.fail(task_exit::kind::FAILED, std::current_exception());
+    guard.fail(task_exit_t::Kind::FAILED, std::current_exception());
     throw;
   }
 
@@ -66,12 +66,12 @@ task<T, S> with_lifecycle_factory(Factory factory, Policy policy) {
       returning_result = true;
       co_return std::move(result);
     }
-  } catch (const operation_cancelled&) {
-    guard.fail(returning_result ? task_exit::kind::FAILED : task_exit::kind::CANCELLED,
+  } catch (const OperationCancelled&) {
+    guard.fail(returning_result ? task_exit_t::Kind::FAILED : task_exit_t::Kind::CANCELLED,
                std::current_exception());
     throw;
   } catch (...) {
-    guard.fail(task_exit::kind::FAILED, std::current_exception());
+    guard.fail(task_exit_t::Kind::FAILED, std::current_exception());
     throw;
   }
 }
@@ -82,19 +82,19 @@ template <class T, class S>
 template <class Policy>
   requires task_lifecycle_policy<std::decay_t<Policy>>
            && std::constructible_from<std::decay_t<Policy>, Policy&&>
-inline task<T, S> task<T, S>::with_lifecycle(Policy&& policy) && {
+inline Task<T, S> Task<T, S>::with_lifecycle(Policy&& policy) && {
   if (!handle_)
     throw std::logic_error("不能为空 task 配置生命周期策略");
-  const auto context = handle_.promise().context;
-  const auto scheduling = handle_.promise().scheduling_options;
-  handle_.promise().scheduling_options = {};
+  const auto context = handle_.promise().context_;
+  const auto scheduling = handle_.promise().scheduling_options_;
+  handle_.promise().scheduling_options_ = {};
   auto factory = [inner = std::move(*this)]() mutable {
     return std::move(inner);
   };
   auto wrapped = detail::with_lifecycle_factory<T, S>(
       std::move(factory), std::decay_t<Policy>(std::forward<Policy>(policy)));
-  wrapped.handle_.promise().context = context;
-  wrapped.handle_.promise().scheduling_options = scheduling;
+  wrapped.handle_.promise().context_ = context;
+  wrapped.handle_.promise().scheduling_options_ = scheduling;
   return wrapped;
 }
 
@@ -104,9 +104,9 @@ template <class Before, class After>
   requires detail::task_lifecycle_callback_pair<std::decay_t<Before>, std::decay_t<After>>
            && std::constructible_from<std::decay_t<Before>, Before&&>
            && std::constructible_from<std::decay_t<After>, After&&>
-inline task<T, S> task<T, S>::with_lifecycle(Before&& before, After&& after) && {
+inline Task<T, S> Task<T, S>::with_lifecycle(Before&& before, After&& after) && {
   return std::move(*this).with_lifecycle(
-      detail::task_lifecycle_callbacks<std::decay_t<Before>, std::decay_t<After>>{
+      detail::TaskLifecycleCallbacks<std::decay_t<Before>, std::decay_t<After>>{
           std::forward<Before>(before), std::forward<After>(after)});
 }
 }  // namespace faio

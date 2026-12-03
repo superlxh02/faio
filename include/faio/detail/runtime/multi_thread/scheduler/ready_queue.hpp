@@ -21,22 +21,22 @@
 #include <utility>
 
 namespace faio::runtime::detail {
-class current_thread_owner_scheduler;
+class CurrentThreadOwnerScheduler;
 
 /**
  * @brief 跨线程的全局就绪队列；短锁保护容器，原子非空提示用于快速检查。
  * 队列不拥有协程帧：接收句柄表示承担安排执行的责任，不负责 destroy。
  */
-class global_ready_queue {
+class GlobalReadyQueue {
  public:
   /** @brief 初始为空且允许提交；容器和互斥锁均直接作为成员存储。 */
-  global_ready_queue() = default;
+  GlobalReadyQueue() = default;
 
   /** @brief 队列负责唯一的句柄调度归属，禁止复制内部状态。 */
-  global_ready_queue(const global_ready_queue&) = delete;
+  GlobalReadyQueue(const GlobalReadyQueue&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  global_ready_queue& operator=(const global_ready_queue&) = delete;
+  GlobalReadyQueue& operator=(const GlobalReadyQueue&) = delete;
 
   /** @brief 查询关闭状态；实际投递仍在持锁后再次检查，避免关闭与提交交错。 */
   bool closed() const noexcept { return closed_.load(std::memory_order_acquire); }
@@ -115,7 +115,7 @@ class global_ready_queue {
   }
 
  private:
-  friend class current_thread_owner_scheduler;
+  friend class CurrentThreadOwnerScheduler;
 
   mutable std::mutex mutex_;                  /**< 保护容器和关闭时的入队线性化。 */
   std::deque<std::coroutine_handle<>> queue_; /**< 外部提交与本地溢出的就绪句柄。 */
@@ -129,30 +129,30 @@ class global_ready_queue {
  * 窃取期间二者分离，生产者不得复用窃取者尚未读取的槽位。
  * 快速槽仅供所属线程访问；远端线程只能观察和窃取环形队列。
  */
-template <std::size_t capacity_value = 256>
-class local_ready_queue {
-  static_assert(capacity_value >= 2 && (capacity_value & (capacity_value - 1)) == 0);
-  static_assert(capacity_value <= std::numeric_limits<std::uint32_t>::max() / 2);
+template <std::size_t CapacityValue = 256>
+class LocalReadyQueue {
+  static_assert(CapacityValue >= 2 && (CapacityValue & (CapacityValue - 1)) == 0);
+  static_assert(CapacityValue <= std::numeric_limits<std::uint32_t>::max() / 2);
 
  public:
   /** @brief 初始化固定存储和零索引，不为本地队列单独分配内存。 */
-  local_ready_queue() = default;
+  LocalReadyQueue() = default;
 
   /** @brief 注册后地址必须稳定，禁止复制队列及其生产/窃取边界。 */
-  local_ready_queue(const local_ready_queue&) = delete;
+  LocalReadyQueue(const LocalReadyQueue&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  local_ready_queue& operator=(const local_ready_queue&) = delete;
+  LocalReadyQueue& operator=(const LocalReadyQueue&) = delete;
 
   /** @brief 查询固定容量，编译期常量便于批量缓冲区和取模内联。 */
-  static constexpr std::size_t capacity() noexcept { return capacity_value; }
+  static constexpr std::size_t capacity() noexcept { return CapacityValue; }
 
   /** @brief 查询可窃取任务数；跨线程观察仅作提示，窃取时通过 CAS 重新确认。 */
   std::size_t size() const noexcept {
     const auto head = head_.load(std::memory_order_acquire);
     const auto tail = tail_.load(std::memory_order_acquire);
     return std::min<std::size_t>(static_cast<std::uint32_t>(tail - unpack(head).second),
-                                 capacity_value);
+                                 CapacityValue);
   }
 
   /** @brief 只查询环形队列，不读取属于线程私有状态的快速槽。 */
@@ -165,14 +165,14 @@ class local_ready_queue {
   std::size_t remaining_capacity() const noexcept {
     const auto head = head_.load(std::memory_order_acquire);
     const auto tail = tail_.load(std::memory_order_relaxed);
-    return capacity_value - static_cast<std::uint32_t>(tail - unpack(head).first);
+    return CapacityValue - static_cast<std::uint32_t>(tail - unpack(head).first);
   }
 
   /**
    * @brief 普通本地调度优先使用快速槽，旧快速任务进入可窃取队列。
    * 返回 true 表示产生可窃取工作，调用方可以按休眠状态决定是否唤醒同伴。
    */
-  bool push_local(std::coroutine_handle<> task, global_ready_queue& global) {
+  bool push_local(std::coroutine_handle<> task, GlobalReadyQueue& global) {
     if (!fast_task_) {
       fast_task_ = task;
       return false;
@@ -213,7 +213,7 @@ class local_ready_queue {
    *          发布后同伴可以恢复该帧，因此后续只清调度元数据，不访问协程帧。
    * @return 成功转交任务返回 true；没有私有任务时不改变任何队列。
    */
-  bool demote_fast(global_ready_queue& global) {
+  bool demote_fast(GlobalReadyQueue& global) {
     if (!fast_task_)
       return false;
     push_back(*fast_task_, global);
@@ -224,12 +224,12 @@ class local_ready_queue {
   }
 
   /** @brief 定时器完成、快速槽溢出等任务按 FIFO 进入环形队列，沿用共享窃取和溢出协议。 */
-  void push_back(std::coroutine_handle<> task, global_ready_queue& global) {
+  void push_back(std::coroutine_handle<> task, GlobalReadyQueue& global) {
     for (;;) {
       auto head = head_.load(std::memory_order_acquire);
       const auto [protected_head, local_head] = unpack(head);
       const auto tail = tail_.load(std::memory_order_relaxed);
-      if (static_cast<std::uint32_t>(tail - protected_head) < capacity_value) {
+      if (static_cast<std::uint32_t>(tail - protected_head) < CapacityValue) {
         tasks_[tail & mask] = task;
         tail_.store(tail + 1, std::memory_order_release);
         fifo_hint_ = true;
@@ -256,7 +256,7 @@ class local_ready_queue {
   }
 
   /** @brief 本地获取下一任务，连续快速槽恢复达到上限后给 FIFO 队列一次机会。 */
-  template <bool owner_only = false>
+  template <bool OwnerOnly = false>
   std::optional<std::coroutine_handle<>> try_pop_local(bool allow_fast = true) noexcept {
     last_pop_from_fast_ = false;
     if (allow_fast && fast_task_) {
@@ -271,7 +271,7 @@ class local_ready_queue {
       }
     }
     fast_streak_ = 0;
-    if constexpr (owner_only) {
+    if constexpr (OwnerOnly) {
       if (auto task = try_pop_owner())
         return task;
     } else if (auto task = try_pop()) {
@@ -315,7 +315,7 @@ class local_ready_queue {
    * @details 先分离来源的保护与领取边界，再复制任务，最后合并保护边界。
    * 复制期间来源生产者不得复用被保护槽；目标仅在完整复制后发布剩余任务。
    */
-  std::optional<std::coroutine_handle<>> steal_into(local_ready_queue& destination) noexcept {
+  std::optional<std::coroutine_handle<>> steal_into(LocalReadyQueue& destination) noexcept {
     if (&destination == this)
       return std::nullopt;
     const auto free_slots = destination.remaining_capacity();
@@ -332,7 +332,7 @@ class local_ready_queue {
           static_cast<std::uint32_t>(tail_.load(std::memory_order_acquire) - local_head);
       if (available == 0)
         return std::nullopt;
-      if (available > capacity_value) {
+      if (available > CapacityValue) {
         head = head_.load(std::memory_order_acquire);
         continue;
       }
@@ -364,7 +364,7 @@ class local_ready_queue {
   }
 
  private:
-  friend class current_thread_owner_scheduler;
+  friend class CurrentThreadOwnerScheduler;
 
   /**
    * @brief 由唯一驱动线程领取 FIFO 队首。
@@ -384,15 +384,13 @@ class local_ready_queue {
   }
 
   /** @brief 暂时领取半队列，并把它与新任务一起交给全局队列；失败则恢复原 head。 */
-  bool handle_overflow(std::coroutine_handle<> task,
-                       std::uint64_t head,
-                       global_ready_queue& global) {
+  bool handle_overflow(std::coroutine_handle<> task, std::uint64_t head, GlobalReadyQueue& global) {
     const auto start = unpack(head).second;
-    constexpr auto count = static_cast<std::uint32_t>(capacity_value / 2);
+    constexpr auto count = static_cast<std::uint32_t>(CapacityValue / 2);
     if (!head_.compare_exchange_strong(
             head, pack(start, start + count), std::memory_order_acq_rel, std::memory_order_acquire))
       return false;
-    std::array<std::coroutine_handle<>, capacity_value / 2 + 1> batch;
+    std::array<std::coroutine_handle<>, CapacityValue / 2 + 1> batch;
     for (std::uint32_t i = 0; i < count; ++i)
       batch[i] = tasks_[(start + i) & mask];
     batch[count] = task;
@@ -425,10 +423,10 @@ class local_ready_queue {
     return {static_cast<std::uint32_t>(head >> 32), static_cast<std::uint32_t>(head)};
   }
 
-  static constexpr std::size_t mask = capacity_value - 1; /**< 取模掩码，容量是 2 的幂。 */
+  static constexpr std::size_t mask = CapacityValue - 1; /**< 取模掩码，容量是 2 的幂。 */
   static constexpr unsigned fast_streak_limit =
       3; /**< 连续快速槽执行上限，减少已有 FIFO 的等待轮数。 */
-  std::array<std::coroutine_handle<>, capacity_value> tasks_{}; /**< 无额外分配的环形句柄存储。 */
+  std::array<std::coroutine_handle<>, CapacityValue> tasks_{}; /**< 无额外分配的环形句柄存储。 */
   alignas(128) std::atomic<std::uint64_t> head_{
       0}; /**< 共享消费边界按 128 字节对齐，覆盖常见的 64 和 128 字节缓存行，避免远端 CAS 与所属线程的发布边界共用缓存行；仅调整布局，不改变队列或原子同步协议。 */
   alignas(128) std::atomic<std::uint32_t> tail_{0}; /**< 远端只读取此发布边界。 */

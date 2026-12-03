@@ -11,6 +11,7 @@
 #include "faio/detail/io/platform/error.hpp"
 #include "faio/detail/io/traits/async_read.hpp"
 #include "faio/detail/io/traits/async_write.hpp"
+#include "faio/detail/io/traits/reserved_transfer.hpp"
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -22,7 +23,18 @@ namespace faio::io {
 
 /**  @brief 读满借用缓冲区；短读继续，EOF/错误携带已完成进度。 */
 template <borrowed_async_reader Reader>
-task<expected<std::size_t>> read_exact(Reader& reader, std::span<char> buffer) {
+Task<Expected<std::size_t>> read_exact(Reader& reader, std::span<char> buffer) {
+  if (buffer.empty())
+    co_return std::size_t{0};
+  if constexpr (requires { reserved_transfer(detail::reserved_read_exact_t{}, reader, buffer); }) {
+    auto result = co_await reserved_transfer(detail::reserved_read_exact_t{}, reader, buffer);
+    if (!result)
+      co_return std::unexpected{result.error()};
+    if constexpr (std::is_void_v<typename decltype(result)::value_type>)
+      co_return buffer.size();
+    else
+      co_return static_cast<std::size_t>(*result);
+  }
   std::size_t total = 0;
   while (total != buffer.size()) {
     auto result = co_await reader.read(buffer.subspan(total));
@@ -30,9 +42,9 @@ task<expected<std::size_t>> read_exact(Reader& reader, std::span<char> buffer) {
       co_return std::unexpected{
           detail::transfer_error(result.error(), total + result.error().progress())};
     if (!*result)
-      co_return std::unexpected{::faio::error{::faio::error::UNEXPECTED_EOF, total}};
+      co_return std::unexpected{::faio::Error{::faio::Error::UNEXPECTED_EOF, total}};
     if (*result > buffer.size() - total)
-      co_return std::unexpected{::faio::error{EIO, total}};
+      co_return std::unexpected{::faio::Error{EIO, total}};
     total += *result;
     co_await this_coro::yield_if_needed();
   }
@@ -41,7 +53,11 @@ task<expected<std::size_t>> read_exact(Reader& reader, std::span<char> buffer) {
 
 /**  @brief 写出全部字节；非空输入的零进度写入返回 WriteZero。 */
 template <borrowed_async_writer Writer>
-task<expected<void>> write_all(Writer& writer, std::span<const char> buffer) {
+Task<Expected<void>> write_all(Writer& writer, std::span<const char> buffer) {
+  if (buffer.empty())
+    co_return Expected<void>{};
+  if constexpr (requires { reserved_transfer(detail::reserved_write_all_t{}, writer, buffer); })
+    co_return co_await reserved_transfer(detail::reserved_write_all_t{}, writer, buffer);
   std::size_t total = 0;
   while (total != buffer.size()) {
     auto result = co_await writer.write(buffer.subspan(total));
@@ -49,34 +65,34 @@ task<expected<void>> write_all(Writer& writer, std::span<const char> buffer) {
       co_return std::unexpected{
           detail::transfer_error(result.error(), total + result.error().progress())};
     if (!*result)
-      co_return std::unexpected{::faio::error{::faio::error::WRITE_ZERO, total}};
+      co_return std::unexpected{::faio::Error{::faio::Error::WRITE_ZERO, total}};
     if (*result > buffer.size() - total)
-      co_return std::unexpected{::faio::error{EIO, total}};
+      co_return std::unexpected{::faio::Error{EIO, total}};
     total += *result;
     co_await this_coro::yield_if_needed();
   }
-  co_return expected<void>{};
+  co_return Expected<void>{};
 }
 
 /** @brief 循环写入直到全部负载完成或失败，组合期间保持方向预留。 */
 template <borrowed_async_writer Writer>
-task<expected<void>> write_all(Writer& writer, std::string_view buffer) {
+Task<Expected<void>> write_all(Writer& writer, std::string_view buffer) {
   co_return co_await write_all(writer, std::span<const char>{buffer.data(), buffer.size()});
 }
 
 /**  @brief 持有缓冲区所有权的组合写入；无论是否发生部分写入，正常结束时都返还原缓冲区。 */
 template <borrowed_async_writer Writer>
-task<expected<io_transfer>> write_all_buf(Writer& writer, io_buffer buffer) {
+Task<Expected<io_transfer_t>> write_all_buf(Writer& writer, IoBuffer buffer) {
   auto result = co_await write_all(writer, buffer.bytes());
   if (!result)
     co_return std::unexpected{result.error()};
   const auto size = buffer.size();
-  co_return io_transfer{std::move(buffer), size};
+  co_return io_transfer_t{std::move(buffer), size};
 }
 
 /**  @brief 追加读取到 EOF；max_bytes 限制本次追加量，避免无限流无限分配。 */
 template <borrowed_async_reader Reader>
-task<expected<std::size_t>> read_to_end(
+Task<Expected<std::size_t>> read_to_end(
     Reader& reader,
     std::vector<char>& output,
     std::size_t max_bytes = std::numeric_limits<std::size_t>::max()) {
@@ -91,7 +107,7 @@ task<expected<std::size_t>> read_to_end(
     if (!*result)
       co_return total;
     if (*result > remaining)
-      co_return std::unexpected{::faio::error{EIO, total}};
+      co_return std::unexpected{::faio::Error{EIO, total}};
     output.insert(output.end(), buffer.data(), buffer.data() + *result);
     total += *result;
     co_await this_coro::yield_if_needed();
@@ -101,7 +117,7 @@ task<expected<std::size_t>> read_to_end(
 
 /** @brief 读取字节并追加到字符串，按已完成的字节进度传播错误。 */
 template <borrowed_async_reader Reader>
-task<expected<std::size_t>> read_to_string(
+Task<Expected<std::size_t>> read_to_string(
     Reader& reader,
     std::string& output,
     std::size_t max_bytes = std::numeric_limits<std::size_t>::max()) {
@@ -116,7 +132,7 @@ task<expected<std::size_t>> read_to_string(
     if (!*result)
       co_return total;
     if (*result > remaining)
-      co_return std::unexpected{::faio::error{EIO, total}};
+      co_return std::unexpected{::faio::Error{EIO, total}};
     output.append(buffer.data(), *result);
     total += *result;
     co_await this_coro::yield_if_needed();
@@ -126,12 +142,12 @@ task<expected<std::size_t>> read_to_string(
 
 /**  @brief 使用固定容量缓冲区复制到 EOF，不随输入长度扩大缓冲区。 */
 template <borrowed_async_reader Reader, borrowed_async_writer Writer>
-task<expected<std::uint64_t>> copy(Reader& reader,
+Task<Expected<std::uint64_t>> copy(Reader& reader,
                                    Writer& writer,
                                    std::size_t buffer_size = 65536) {
   if (!buffer_size)
     co_return std::unexpected{make_error(EINVAL)};
-  io_buffer buffer(buffer_size);
+  IoBuffer buffer(buffer_size);
   std::uint64_t total = 0;
   for (;;) {
     auto read = co_await reader.read(buffer.writable_bytes());
@@ -141,7 +157,7 @@ task<expected<std::uint64_t>> copy(Reader& reader,
     if (!*read)
       co_return total;
     if (*read > buffer_size)
-      co_return std::unexpected{::faio::error{EIO, static_cast<std::size_t>(total)}};
+      co_return std::unexpected{::faio::Error{EIO, static_cast<std::size_t>(total)}};
     auto write = co_await write_all(writer, std::span<const char>{buffer.data(), *read});
     if (!write)
       co_return std::unexpected{detail::transfer_error(
@@ -154,7 +170,7 @@ task<expected<std::uint64_t>> copy(Reader& reader,
 namespace detail {
 /** @brief 复制一个方向的数据。 */
 template <class Reader, class Writer>
-task<expected<std::uint64_t>> copy_direction(Reader& reader,
+Task<Expected<std::uint64_t>> copy_direction(Reader& reader,
                                              Writer& writer,
                                              std::stop_source& stop,
                                              std::size_t capacity) {
@@ -180,7 +196,7 @@ task<expected<std::uint64_t>> copy_direction(Reader& reader,
 template <class A, class B>
   requires borrowed_async_reader<A> && borrowed_async_writer<A> && borrowed_async_reader<B>
            && borrowed_async_writer<B>
-task<expected<std::pair<std::uint64_t, std::uint64_t>>> copy_bidirectional(
+Task<Expected<std::pair<std::uint64_t, std::uint64_t>>> copy_bidirectional(
     A& first, B& second, std::size_t buffer_size = 65536) {
   std::stop_source stop;
   auto token = co_await this_coro::stop_token();
@@ -188,13 +204,13 @@ task<expected<std::pair<std::uint64_t, std::uint64_t>>> copy_bidirectional(
   if (token.stop_possible())
     parent.emplace(token, ::faio::detail::forward_stop{&stop});
   auto scheduler = co_await this_coro::scheduler();
-  auto* tracker = ::faio::detail::current_thread_context().task_ctx.scope;
-  auto left = join_handle<expected<std::uint64_t>>{::faio::detail::schedule_observed_task(
+  auto* tracker = ::faio::detail::current_thread_context().task_ctx_.scope_;
+  auto left = JoinHandle<Expected<std::uint64_t>>{::faio::detail::schedule_observed_task(
       scheduler,
       detail::copy_direction(first, second, stop, buffer_size),
       tracker,
       stop.get_token())};
-  std::optional<join_handle<expected<std::uint64_t>>> right;
+  std::optional<JoinHandle<Expected<std::uint64_t>>> right;
   std::exception_ptr start_error;
   try {
     right.emplace(::faio::detail::schedule_observed_task(

@@ -19,27 +19,27 @@ namespace faio::io {
  * @details capacity 表示可写容量，size 表示已初始化且可读取的字节数。
  * 移动后，操作独占可变访问权；异步调用结束前，调用者不能再访问原对象。
  */
-class io_buffer {
+class IoBuffer {
  public:
   /** @brief 构造独占的 I/O 字节缓冲区。 */
-  explicit io_buffer(std::size_t capacity = 0)
+  explicit IoBuffer(std::size_t capacity = 0)
       : storage_(capacity ? std::make_unique_for_overwrite<char[]>(capacity) : nullptr),
         capacity_(capacity) {}
 
   /** @brief 禁止复制构造独占的 I/O 字节缓冲区。 */
-  io_buffer(const io_buffer&) = delete;
+  IoBuffer(const IoBuffer&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  io_buffer& operator=(const io_buffer&) = delete;
+  IoBuffer& operator=(const IoBuffer&) = delete;
 
   /** @brief 移动构造独占的 I/O 字节缓冲区。 */
-  io_buffer(io_buffer&& other) noexcept
+  IoBuffer(IoBuffer&& other) noexcept
       : storage_(std::move(other.storage_)),
         capacity_(std::exchange(other.capacity_, 0)),
         size_(std::exchange(other.size_, 0)) {}
 
   /** @brief 移动赋值。 */
-  io_buffer& operator=(io_buffer&& other) noexcept {
+  IoBuffer& operator=(IoBuffer&& other) noexcept {
     if (this != &other) {
       storage_ = std::move(other.storage_);
       capacity_ = std::exchange(other.capacity_, 0);
@@ -49,11 +49,11 @@ class io_buffer {
   }
 
   /** @brief 销毁独占的 I/O 字节缓冲区。 */
-  ~io_buffer() = default;
+  ~IoBuffer() = default;
 
   /**  @brief 复制输入字节，返回可用于异步写入的独占缓冲区。 */
-  static io_buffer copy(std::span<const char> bytes) {
-    io_buffer result(bytes.size());
+  static IoBuffer copy(std::span<const char> bytes) {
+    IoBuffer result(bytes.size());
     if (!bytes.empty())
       std::memcpy(result.data(), bytes.data(), bytes.size());
     result.size_ = bytes.size();
@@ -61,7 +61,7 @@ class io_buffer {
   }
 
   /** @brief 复制字符串中的字节，返回可用于异步写入的独占缓冲区。 */
-  static io_buffer copy(std::string_view bytes) {
+  static IoBuffer copy(std::string_view bytes) {
     return copy(std::span<const char>{bytes.data(), bytes.size()});
   }
 
@@ -129,31 +129,33 @@ class io_buffer {
 };
 
 /**  @brief 显式借用可写缓冲区；调用者须保证操作排空前内存有效，且没有并发访问。 */
-struct borrowed_buffer {
-  std::span<char> bytes; /**< 借用的可写字节区，操作完成前须保持有效。 */
+class BorrowedBuffer {
+ public:
+  std::span<char> bytes_; /**< 借用的可写字节区，操作完成前须保持有效。 */
 
   /** @brief 从可写字节视图构造借用缓冲区。 */
-  explicit borrowed_buffer(std::span<char> view) noexcept : bytes(view) {}
+  explicit BorrowedBuffer(std::span<char> view) noexcept : bytes_(view) {}
 };
 
 /**  @brief 显式借用只读缓冲区；调用者须保证操作排空前内存有效，且没有写入。 */
-struct borrowed_const_buffer {
-  std::span<const char> bytes; /**< 发送时借用的只读字节区，完成前保持有效。 */
+class BorrowedConstBuffer {
+ public:
+  std::span<const char> bytes_; /**< 发送时借用的只读字节区，完成前保持有效。 */
 
   /** @brief 从只读字节视图构造借用缓冲区。 */
-  explicit borrowed_const_buffer(std::span<const char> view) noexcept : bytes(view) {}
+  explicit BorrowedConstBuffer(std::span<const char> view) noexcept : bytes_(view) {}
 };
 
 /**  @brief 可供多个发送操作共享的不可变字节存储。 */
-class shared_const_buffer {
+class SharedConstBuffer {
  public:
   /** @brief 构造共享只读字节缓冲区。 */
-  explicit shared_const_buffer(std::span<const char> bytes)
+  explicit SharedConstBuffer(std::span<const char> bytes)
       : storage_(std::make_shared<const std::vector<char>>(bytes.begin(), bytes.end())) {}
 
   /** @brief 构造共享只读字节缓冲区。 */
-  explicit shared_const_buffer(std::string_view bytes)
-      : shared_const_buffer(std::span<const char>{bytes.data(), bytes.size()}) {}
+  explicit SharedConstBuffer(std::string_view bytes)
+      : SharedConstBuffer(std::span<const char>{bytes.data(), bytes.size()}) {}
 
   /** @brief 返回内部字节存储的视图；视图不延长对象或负载的生命周期。 */
   [[nodiscard]] std::span<const char> bytes() const noexcept { return *storage_; }
@@ -166,16 +168,17 @@ class shared_const_buffer {
 };
 
 /**  @brief 持有缓冲区所有权的操作完成后，返还缓冲区和本次实际传输量。 */
-struct io_transfer {
-  io_buffer buffer;    /**< 对象持有的字节缓冲区，在挂起期间保持所需内容和地址有效。 */
-  std::size_t bytes{}; /**< 本次操作实际传输的字节数。 */
+struct io_transfer_t {
+ public:
+  IoBuffer buffer_;     /**< 对象持有的字节缓冲区，在挂起期间保持所需内容和地址有效。 */
+  std::size_t bytes_{}; /**< 本次操作实际传输的字节数。 */
 };
 
 /**  @brief 显式表示已初始化范围与剩余容量的读缓冲视图。 */
-class read_buf {
+class ReadBuf {
  public:
   /** @brief 构造借用读缓冲视图。 */
-  explicit read_buf(std::span<char> storage, std::size_t initialized = 0)
+  explicit ReadBuf(std::span<char> storage, std::size_t initialized = 0)
       : storage_(storage), initialized_(initialized) {
     if (initialized > storage.size())
       throw std::out_of_range("read_buf 初始化范围超过容量");

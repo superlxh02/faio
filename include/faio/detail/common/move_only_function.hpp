@@ -19,21 +19,21 @@ namespace faio {
  * 空回调不可调用，与 std::move_only_function 的前置条件相同。
  */
 template <class Signature>
-class move_only_function;
+class MoveOnlyFunction;
 
 template <class R, class... Args>
-class move_only_function<R(Args...)> {
+class MoveOnlyFunction<R(Args...)> {
  public:
   static constexpr std::size_t inline_capacity = 64; /**< 可调用对象的内联存储容量，单位为字节。 */
 
  private:
   /** @brief 保存调用、销毁和移动函数的操作表。 */
-  struct table {
-    R (*invoke)(void*, Args&&...); /**< 通过类型擦除调用目标对象，并按原签名转发参数。 */
+  struct table_t {
+    R (*invoke_)(void*, Args&&...); /**< 通过类型擦除调用目标对象，并按原签名转发参数。 */
 
-    void (*destroy)(void*) noexcept; /**< 通过类型擦除销毁目标对象，并释放其持有的存储。 */
+    void (*destroy_)(void*) noexcept; /**< 通过类型擦除销毁目标对象，并释放其持有的存储。 */
 
-    void (*move)(void*, void*) noexcept; /**< 将目标对象移入另一存储位置，源位置不再持有目标。 */
+    void (*move_)(void*, void*) noexcept; /**< 将目标对象移入另一存储位置，源位置不再持有目标。 */
   };
 
   template <class F>
@@ -81,68 +81,69 @@ class move_only_function<R(Args...)> {
 
   // Named targets avoid serializing lambda closures in GCC's module cache.
   template <class F>
-  inline static constexpr table operations{&invoke_target<F>, &destroy_target<F>, &move_target<F>};
+  inline static constexpr table_t operations{
+      &invoke_target<F>, &destroy_target<F>, &move_target<F>};
 
  public:
   template <class F>
   static constexpr bool stores_inline = fits<std::decay_t<F>>;
 
   /** @brief 构造空回调。 */
-  move_only_function() noexcept = default;
+  MoveOnlyFunction() noexcept = default;
 
   /** @brief 用 nullptr 构造空回调。 */
-  move_only_function(std::nullptr_t) noexcept {}
+  MoveOnlyFunction(std::nullptr_t) noexcept {}
 
   /** @brief 构造回调并持有传入的可调用对象。 */
   template <class F>
-    requires(!std::same_as<std::remove_cvref_t<F>, move_only_function>)
+    requires(!std::same_as<std::remove_cvref_t<F>, MoveOnlyFunction>)
             && std::is_invocable_r_v<R, std::decay_t<F>&, Args...>
-  move_only_function(F&& function) {
-    using callable = std::decay_t<F>;
-    if constexpr (fits<callable>)
-      std::construct_at(reinterpret_cast<callable*>(storage_), std::forward<F>(function));
+  MoveOnlyFunction(F&& function) {
+    using Callable = std::decay_t<F>;
+    if constexpr (fits<Callable>)
+      std::construct_at(reinterpret_cast<Callable*>(storage_), std::forward<F>(function));
     else
-      std::construct_at(reinterpret_cast<std::unique_ptr<callable>*>(storage_),
-                        std::make_unique<callable>(std::forward<F>(function)));
-    table_ = &operations<callable>;
+      std::construct_at(reinterpret_cast<std::unique_ptr<Callable>*>(storage_),
+                        std::make_unique<Callable>(std::forward<F>(function)));
+    table_ = &operations<Callable>;
   }
 
   /** @brief 禁止复制可调用对象的所有权。 */
-  move_only_function(const move_only_function&) = delete;
+  MoveOnlyFunction(const MoveOnlyFunction&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  move_only_function& operator=(const move_only_function&) = delete;
+  MoveOnlyFunction& operator=(const MoveOnlyFunction&) = delete;
 
   /** @brief 接管可调用对象，并将源对象置空。 */
-  move_only_function(move_only_function&& other) noexcept
+  MoveOnlyFunction(MoveOnlyFunction&& other) noexcept
       : table_(std::exchange(other.table_, nullptr)) {
     if (table_)
-      table_->move(other.storage_, storage_);
+      table_->move_(other.storage_, storage_);
   }
 
   /** @brief 释放原有可调用对象，再接管源对象。 */
-  move_only_function& operator=(move_only_function&& other) noexcept {
+  MoveOnlyFunction& operator=(MoveOnlyFunction&& other) noexcept {
     if (this != &other) {
       reset();
       table_ = std::exchange(other.table_, nullptr);
       if (table_)
-        table_->move(other.storage_, storage_);
+        table_->move_(other.storage_, storage_);
     }
     return *this;
   }
 
   /** @brief 销毁持有的可调用对象。 */
-  ~move_only_function() { reset(); }
+  ~MoveOnlyFunction() { reset(); }
 
   /** @brief 检查是否持有可调用对象。 */
   explicit operator bool() const noexcept { return table_ != nullptr; }
 
-  R operator()(Args... args) { return table_->invoke(storage_, std::forward<Args>(args)...); }
+  R operator()(Args... args) { return table_->invoke_(storage_, std::forward<Args>(args)...); }
 
   /** @brief 销毁持有的可调用对象并清空状态；可重复调用。 */
   void reset() noexcept {
     if (table_) {
-      table_->destroy(storage_);
+      table_->destroy_(storage_);
       table_ = nullptr;
     }
   }
@@ -150,6 +151,6 @@ class move_only_function<R(Args...)> {
  private:
   alignas(std::max_align_t)
       std::byte storage_[inline_capacity]; /**< 按最大基本对齐要求存放小型可调用对象的内联区。 */
-  const table* table_{}; /**< 当前类型的调用、析构和移动函数表；空指针表示未绑定对象。 */
+  const table_t* table_{}; /**< 当前类型的调用、析构和移动函数表；空指针表示未绑定对象。 */
 };
 }  // namespace faio

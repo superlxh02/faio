@@ -11,50 +11,49 @@
 
 namespace faio::fs::detail {
 /**  @brief 文件操作的接纳租约，析构时发布操作已结束的状态，供 sync/close 安全等待。 */
-class file_lease {
+class FileLease {
  public:
   /** @brief 持有文件状态及已登记操作，析构时发布完成。 */
-  file_lease(std::shared_ptr<file_state> state, active_file_operations::handle operation) noexcept
+  FileLease(std::shared_ptr<FileState> state, ActiveFileOperations::Handle operation) noexcept
       : state_(std::move(state)), operation_(std::move(operation)) {}
 
   /** @brief 转移文件状态和操作租约。 */
-  file_lease(file_lease&&) = default;
+  FileLease(FileLease&&) = default;
 
   /** @brief 禁止复制此对象。 */
-  file_lease(const file_lease&) = delete;
+  FileLease(const FileLease&) = delete;
 
   /** @brief 撤销活跃文件操作登记并发布完成事件。 */
-  ~file_lease() {
+  ~FileLease() {
     if (!operation_)
       return;
     bool shutdown_ready;
     {
-      std::lock_guard lock(state_->mutex);
-      state_->active.remove(operation_);
-      shutdown_ready = state_->shutdown_pending && state_->active.empty();
+      std::lock_guard lock(state_->mutex_);
+      state_->active_.remove(operation_);
+      shutdown_ready = state_->shutdown_pending_ && state_->active_.empty();
     }
     if (shutdown_ready)
       finish_shutdown_file(state_);
-    operation_->completion.notify();
+    operation_->completion_.notify();
   }
 
   /** @brief 同步登记文件操作并取得租约，已关闭文件返回错误。 */
-  static expected<file_lease> acquire(const std::shared_ptr<file_state>& state,
-                                      bool write = false) {
+  static Expected<FileLease> acquire(const std::shared_ptr<FileState>& state, bool write = false) {
     if (!state)
       return std::unexpected{make_error(EBADF)};
-    auto operation = std::make_shared<active_file_operations::operation>(write);
-    std::lock_guard lock(state->mutex);
-    if (state->closing || state->context.stopped() || !state->valid())
+    auto operation = std::make_shared<ActiveFileOperations::Operation>(write);
+    std::lock_guard lock(state->mutex_);
+    if (state->closing_ || state->context_.stopped() || !state->valid())
       return std::unexpected{make_error(EBADF)};
-    state->active.insert(operation);
-    return file_lease{state, std::move(operation)};
+    state->active_.insert(operation);
+    return FileLease{state, std::move(operation)};
   }
 
  private:
-  std::shared_ptr<file_state>
+  std::shared_ptr<FileState>
       state_; /**< 共享持有操作状态，保证其在异步执行和领取结果期间地址不变。 */
-  active_file_operations::handle
+  ActiveFileOperations::Handle
       operation_; /**< 活跃文件操作的共享记录，在租约析构时撤销登记并发布完成。 */
 };
 }  // namespace faio::fs::detail

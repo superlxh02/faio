@@ -12,39 +12,39 @@
 
 namespace faio::io::detail {
 /** @brief I/O 资源与操作的归属域。 */
-class io_domain;
+class IoDomain;
 }  // namespace faio::io::detail
 
 namespace faio::runtime::detail {
 /** @brief I/O 提交与驱动引擎。 */
-class io_engine;
+class IoEngine;
 
 namespace timer {
 /** @brief 运行时定时器。 */
-class timer;
+class Timer;
 }  // namespace timer
 }  // namespace faio::runtime::detail
 
 namespace faio::detail {
 /** @brief 执行线程服务绑定基类。 */
-class execution_thread_binding_base;
+class ExecutionThreadBindingBase;
 /** @brief 外部提交服务绑定基类。 */
-class submission_binding_base;
+class SubmissionBindingBase;
 /** @brief 线程本地协程帧缓存。 */
-class coroutine_frame_cache;
+class CoroutineFrameCache;
 
 inline constexpr std::uint16_t cooperative_budget_limit = 64;
 
 /** @brief 执行线程上下文。 */
-struct thread_context;
+class ThreadContext;
 /** @brief 线程上下文的作用域绑定。 */
-class scoped_thread_context;
+class ScopedThreadContext;
 /** @brief 取得当前执行线程上下文。 */
-inline thread_context& current_thread_context() noexcept;
+inline ThreadContext& current_thread_context() noexcept;
 
 /** @brief 通过平凡 TLS 指针标记上下文是否存活；任务上下文析构后的协程帧回收只能查询此借用指针。 */
-inline thread_context*& thread_context_instance_slot() noexcept {
-  static thread_local thread_context* instance{};
+inline ThreadContext*& thread_context_instance_slot() noexcept {
+  static thread_local ThreadContext* instance{};
   return instance;
 }
 
@@ -53,67 +53,71 @@ inline thread_context*& thread_context_instance_slot() noexcept {
  * @details 各分区分别由所属入口安装和恢复，不能整体回滚此对象。
  *          挂起任务属性以 promise 为准；预算只属于本轮执行链，不随任务继承。
  */
-struct thread_context {
+class ThreadContext {
  private:
   /** @brief 线程上下文激活凭证。 */
-  struct activation_key {
+  class ActivationKey {
    private:
     /** @brief 取得当前执行线程上下文。 */
-    friend thread_context& current_thread_context() noexcept;
-    friend class scoped_thread_context;
+    friend ThreadContext& current_thread_context() noexcept;
+    friend class ScopedThreadContext;
     /** @brief 构造线程上下文激活凭证。 */
-    activation_key() noexcept = default;
+    ActivationKey() noexcept = default;
   };
 
   /** @brief 取得当前执行线程上下文。 */
-  friend thread_context& current_thread_context() noexcept;
-  friend class scoped_thread_context;
+  friend ThreadContext& current_thread_context() noexcept;
+  friend class ScopedThreadContext;
 
  public:
   /** @brief 只有持有内部构造凭证的常规 TLS 和同步清理作用域可以登记实例。 */
-  explicit thread_context(activation_key) noexcept { thread_context_instance_slot() = this; }
+  explicit ThreadContext(ActivationKey) noexcept { thread_context_instance_slot() = this; }
 
   /** @brief 禁止复制构造执行线程上下文。 */
-  thread_context(const thread_context&) = delete;
+  ThreadContext(const ThreadContext&) = delete;
   /** @brief 禁止复制赋值。 */
-  thread_context& operator=(const thread_context&) = delete;
+  ThreadContext& operator=(const ThreadContext&) = delete;
 
   /** @brief 先撤销存活标记，再由 task_ctx 成员释放停止状态和取消链。 */
-  ~thread_context() {
+  ~ThreadContext() {
     if (thread_context_instance_slot() == this)
       thread_context_instance_slot() = nullptr;
   }
 
   /** @brief 线程服务引用集合。 */
-  struct service_bindings {
-    const execution_thread_binding_base* execution{};
-    const submission_binding_base* submission{};
-  } services;
+  struct service_bindings_t {
+   public:
+    const ExecutionThreadBindingBase* execution_{};
+    const SubmissionBindingBase* submission_{};
+  } services_;
 
   /** @brief 线程的 I/O 服务引用集合。 */
-  struct io_bindings {
-    ::faio::runtime::detail::io_engine* engine{};
-    ::faio::io::detail::io_domain* domain{};
-    ::faio::runtime::detail::timer::timer* timer{};
-    ::faio::io::detail::io_domain* driver_domain{};
-  } io;
+  struct io_bindings_t {
+   public:
+    ::faio::runtime::detail::IoEngine* engine_{};
+    ::faio::io::detail::IoDomain* domain_{};
+    ::faio::runtime::detail::timer::Timer* timer_{};
+    ::faio::io::detail::IoDomain* driver_domain_{};
+  } io_;
 
   /** @brief 线程协程帧分配服务引用集合。 */
-  struct frame_bindings {
-    coroutine_frame_cache* cache{};
-    large_frame_pool* large_pool{};
-  } frames;
+  struct frame_bindings_t {
+   public:
+    CoroutineFrameCache* cache_{};
+    LargeFramePool* large_pool_{};
+  } frames_;
 
-  task_context task_ctx{};
+  task_context_t task_ctx_{};
 
   /** @brief 协作轮询状态。 */
-  struct poll_state {
-    std::uint16_t remaining{cooperative_budget_limit};
-  } poll;
+  struct poll_state_t {
+   public:
+    std::uint16_t remaining_{cooperative_budget_limit};
+  } poll_;
 };
 
 /** @brief 查询活跃上下文，未找到时返回空，不构造新上下文，也不访问已析构的任务上下文。 */
-inline thread_context* try_current_thread_context() noexcept {
+inline ThreadContext* try_current_thread_context() noexcept {
   return thread_context_instance_slot();
 }
 
@@ -121,28 +125,28 @@ inline thread_context* try_current_thread_context() noexcept {
  * @brief 无活跃线程上下文时，临时安装栈上的实例，支持常规 TLS 析构后的同步清理。
  * @details 已有上下文时不构造实例或切换任何分区；不能跨 co_await 保存此守卫。
  */
-class scoped_thread_context {
+class ScopedThreadContext {
  public:
   /** @brief 构造线程上下文的作用域绑定。 */
-  scoped_thread_context() noexcept {
+  ScopedThreadContext() noexcept {
     if (!try_current_thread_context())
-      context_.emplace(thread_context::activation_key{});
+      context_.emplace(ThreadContext::ActivationKey{});
   }
 
   /** @brief 禁止复制构造线程上下文的作用域绑定。 */
-  scoped_thread_context(const scoped_thread_context&) = delete;
+  ScopedThreadContext(const ScopedThreadContext&) = delete;
   /** @brief 禁止复制赋值。 */
-  scoped_thread_context& operator=(const scoped_thread_context&) = delete;
+  ScopedThreadContext& operator=(const ScopedThreadContext&) = delete;
 
  private:
-  std::optional<thread_context> context_;
+  std::optional<ThreadContext> context_;
 };
 
 /** @brief 仅算法私有轮转游标保留各自的 TLS，执行上下文从此入口访问。 */
-inline thread_context& current_thread_context() noexcept {
+inline ThreadContext& current_thread_context() noexcept {
   if (auto* context = try_current_thread_context())
     return *context;
-  static thread_local thread_context context{thread_context::activation_key{}};
+  static thread_local ThreadContext context{ThreadContext::ActivationKey{}};
   return context;
 }
 }  // namespace faio::detail

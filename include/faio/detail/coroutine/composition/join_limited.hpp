@@ -20,13 +20,13 @@ namespace detail {
  * @details 窗口和结果空间在首次接纳前准备。尝试接纳失败后先释放未开始的帧，再等待已经接纳的任务。
  */
 template <class T, class S>
-task<std::vector<task_outcome<T>>, S> join_limited_body(basic_task_group_context<S>& context,
-                                                        std::size_t limit,
-                                                        std::vector<task<T, S>> children) {
+Task<std::vector<TaskOutcome<T>>, S> join_limited_body(BasicTaskGroupContext<S>& context,
+                                                       std::size_t limit,
+                                                       std::vector<Task<T, S>> children) {
   const auto size = children.size();
   const auto width = std::min(limit, size);
-  std::vector<std::optional<scoped_join_handle<T, S>>> active(width);
-  std::vector<task_outcome<T>> results;
+  std::vector<std::optional<ScopedJoinHandle<T, S>>> active(width);
+  std::vector<TaskOutcome<T>> results;
   results.reserve(size);
 
   std::size_t next{};
@@ -38,7 +38,7 @@ task<std::vector<task_outcome<T>>, S> join_limited_body(basic_task_group_context
       children.clear();
       break;
     }
-    basic_resume_target<S> wait_target;
+    BasicResumeTarget<S> wait_target;
     try {
       wait_target = capture_current_resume_target<S>();
     } catch (...) {
@@ -64,32 +64,31 @@ task<std::vector<task_outcome<T>>, S> join_limited_body(basic_task_group_context
       accepting = false;
     if (received < next) {
       auto& handle = active[received % width];
-      results.emplace_back(co_await handle->wait(std::move(wait_target)));
+      results.emplace_back(co_await GroupLifetimeAccess::wait(*handle, std::move(wait_target)));
       handle.reset();
       ++received;
     }
   }
 
   if (admission_error)
-    results.emplace_back(task_outcome<T>::from_error(std::move(admission_error)));
+    results.emplace_back(TaskOutcome<T>::from_error(std::move(admission_error)));
   while (results.size() < size)
-    results.emplace_back(task_outcome<T>::from_stopped(task_stop_reason::NOT_STARTED));
+    results.emplace_back(TaskOutcome<T>::from_stopped(TaskStopReason::NOT_STARTED));
   co_return results;
 }
 
 /** @brief 等待词法组排空，再交付按输入位置排列的终态。 */
 template <class T, class S>
-task<std::vector<task_outcome<T>>, S> join_limited_group(std::size_t limit,
-                                                         std::vector<task<T, S>> children,
-                                                         group_options options) {
+Task<std::vector<TaskOutcome<T>>, S> join_limited_group(std::size_t limit,
+                                                        std::vector<Task<T, S>> children,
+                                                        group_options_t options) {
   if (children.empty())
-    co_return std::vector<task_outcome<T>>{};
+    co_return std::vector<TaskOutcome<T>>{};
   auto result = co_await task_group<S>(
-      options,
-      [limit, children = std::move(children)](basic_task_group_context<S>& context) mutable {
+      options, [limit, children = std::move(children)](BasicTaskGroupContext<S>& context) mutable {
         return join_limited_body(context, limit, std::move(children));
       });
-  co_return result.body.value_or_throw();
+  co_return result.body_.value_or_throw();
 }
 }  // namespace detail
 
@@ -105,9 +104,9 @@ task<std::vector<task_outcome<T>>, S> join_limited_group(std::size_t limit,
  * @throws std::invalid_argument limit 为零。
  */
 template <class T, class S>
-task<std::vector<task_outcome<T>>, S> join_all_limited(std::size_t limit,
-                                                       std::vector<task<T, S>> children,
-                                                       group_options options = {}) {
+Task<std::vector<TaskOutcome<T>>, S> join_all_limited(std::size_t limit,
+                                                      std::vector<Task<T, S>> children,
+                                                      group_options_t options = {}) {
   if (limit == 0)
     throw std::invalid_argument("join_all_limited 的并发上限必须为正数");
   return detail::join_limited_group(limit, std::move(children), options);

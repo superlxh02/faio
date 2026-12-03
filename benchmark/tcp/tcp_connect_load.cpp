@@ -24,21 +24,21 @@
 #include <vector>
 
 namespace {
-using clock = std::chrono::steady_clock;
+using Clock = std::chrono::steady_clock;
 
 /** @brief 短连接负载的独占套接字描述符。 */
-class socket {
+class Socket {
  public:
   /** @brief 接管短连接套接字描述符。 */
-  explicit socket(int descriptor) noexcept : descriptor_{descriptor} {}
+  explicit Socket(int descriptor) noexcept : descriptor_{descriptor} {}
 
   /** @brief 禁止复制套接字描述符的所有权。 */
-  socket(const socket&) = delete;
+  Socket(const Socket&) = delete;
   /** @brief 禁止复制套接字描述符的所有权。 */
-  socket& operator=(const socket&) = delete;
+  Socket& operator=(const Socket&) = delete;
 
   /** @brief 关闭短连接负载拥有的描述符。 */
-  ~socket() {
+  ~Socket() {
     if (descriptor_ >= 0)
       (void)::close(descriptor_);
   }
@@ -51,12 +51,12 @@ class socket {
 };
 
 /** @brief 负载线程独占的连接延迟、请求延迟与错误统计。 */
-struct result_type {
-  std::size_t errors{};
-  std::size_t timeouts{};
-  std::size_t completed_in_window{};
-  std::vector<std::int64_t> connect_ns;
-  std::vector<std::int64_t> request_ns;
+struct result_type_t {
+  std::size_t errors_{};
+  std::size_t timeouts_{};
+  std::size_t completed_in_window_{};
+  std::vector<std::int64_t> connect_ns_;
+  std::vector<std::int64_t> request_ns_;
 };
 
 /** @brief 完整发送并接收一次负载，校验回显字节。 */
@@ -95,20 +95,20 @@ void run_client(const sockaddr_storage& address,
                 double seconds,
                 double warmup,
                 Gate& gate,
-                clock::time_point& epoch,
-                result_type& result) {
+                Clock::time_point& epoch,
+                result_type_t& result) {
   std::vector<char> received(payload.size());
-  result.connect_ns.reserve(100'000);
-  result.request_ns.reserve(100'000);
+  result.connect_ns_.reserve(100'000);
+  result.request_ns_.reserve(100'000);
   gate.arrive_and_wait();
   const auto begin = epoch + std::chrono::duration<double>(warmup);
   const auto end = begin + std::chrono::duration<double>(seconds);
-  while (clock::now() < end) {
-    const auto start = clock::now();
-    socket socket{::socket(address.ss_family, SOCK_STREAM, 0)};
+  while (Clock::now() < end) {
+    const auto start = Clock::now();
+    Socket socket{::socket(address.ss_family, SOCK_STREAM, 0)};
     if (socket.get() < 0) {
       if (start >= begin)
-        ++result.errors;
+        ++result.errors_;
       continue;
     }
     const int enabled = 1;
@@ -119,26 +119,26 @@ void run_client(const sockaddr_storage& address,
         || ::connect(socket.get(), reinterpret_cast<const sockaddr*>(&address), address_length)
                < 0) {
       if (start >= begin) {
-        ++result.errors;
+        ++result.errors_;
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT)
-          ++result.timeouts;
+          ++result.timeouts_;
       }
       continue;
     }
-    const auto connected = clock::now();
+    const auto connected = Clock::now();
     const auto complete = transfer(socket.get(), payload, received);
-    const auto finished = clock::now();
+    const auto finished = Clock::now();
     if (start >= begin && start < end) {
       if (!complete) {
-        ++result.errors;
+        ++result.errors_;
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT)
-          ++result.timeouts;
+          ++result.timeouts_;
       } else {
         if (finished <= end)
-          ++result.completed_in_window;
-        result.connect_ns.push_back(
+          ++result.completed_in_window_;
+        result.connect_ns_.push_back(
             std::chrono::duration_cast<std::chrono::nanoseconds>(connected - start).count());
-        result.request_ns.push_back(
+        result.request_ns_.push_back(
             std::chrono::duration_cast<std::chrono::nanoseconds>(finished - start).count());
       }
     }
@@ -172,10 +172,10 @@ int main(int argc, char** argv) {
     std::vector<char> payload(bytes);
     for (std::size_t i = 0; i < payload.size(); ++i)
       payload[i] = static_cast<char>(i % 251);
-    clock::time_point epoch;
+    Clock::time_point epoch;
     std::barrier gate{static_cast<std::ptrdiff_t>(clients + 1),
-                      [&]() noexcept { epoch = clock::now(); }};
-    std::vector<result_type> results(clients);
+                      [&]() noexcept { epoch = Clock::now(); }};
+    std::vector<result_type_t> results(clients);
     std::vector<std::jthread> workers;
     workers.reserve(clients);
     for (std::size_t i = 0; i < clients; ++i)
@@ -187,13 +187,13 @@ int main(int argc, char** argv) {
     std::size_t errors{}, timeouts{}, completed_in_window{};
     std::vector<std::int64_t> connect_samples, request_samples;
     for (const auto& result : results) {
-      errors += result.errors;
-      timeouts += result.timeouts;
-      completed_in_window += result.completed_in_window;
+      errors += result.errors_;
+      timeouts += result.timeouts_;
+      completed_in_window += result.completed_in_window_;
       connect_samples.insert(
-          connect_samples.end(), result.connect_ns.begin(), result.connect_ns.end());
+          connect_samples.end(), result.connect_ns_.begin(), result.connect_ns_.end());
       request_samples.insert(
-          request_samples.end(), result.request_ns.begin(), result.request_ns.end());
+          request_samples.end(), result.request_ns_.begin(), result.request_ns_.end());
     }
     if (connect_samples.empty())
       throw std::runtime_error("no complete verified connections");

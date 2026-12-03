@@ -53,25 +53,25 @@ decltype(auto) timeout(T&& operation, std::chrono::milliseconds interval) noexce
 inline auto sleep(const std::chrono::nanoseconds& duration) {
   auto now = std::chrono::steady_clock::now();
   if (duration.count() <= 0) {
-    return detail::sleep_awaiter{now};
+    return detail::SleepAwaiter{now};
   }
-  return detail::sleep_awaiter{now + duration};
+  return detail::SleepAwaiter{now + duration};
 }
 
 /** @brief 让当前协程等待到指定的绝对时间点。 */
 inline auto sleep_until(std::chrono::steady_clock::time_point expired_time) {
-  return detail::sleep_awaiter{expired_time};
+  return detail::SleepAwaiter{expired_time};
 }
 
 /** @brief 创建周期定时器，首次在一个 period 后触发。 */
 inline auto interval(std::chrono::nanoseconds period) {
-  return detail::interval_timer{std::chrono::steady_clock::now(), period};
+  return detail::IntervalTimer{std::chrono::steady_clock::now(), period};
 }
 
 /** @brief 创建周期定时器，首次在 start + period 时触发。 */
 inline auto interval_at(std::chrono::steady_clock::time_point start,
                         std::chrono::nanoseconds period) {
-  return detail::interval_timer{start, period};
+  return detail::IntervalTimer{start, period};
 }
 }  // namespace faio::time
 #endif

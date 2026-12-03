@@ -8,12 +8,12 @@
 namespace faio::util {
 /** @brief 单例对象访问器。 */
 template <typename T>
-class singleton {
+class Singleton {
   /** @brief 禁止创建单例访问器实例。 */
-  singleton() = delete;
+  Singleton() = delete;
 
   /** @brief 禁止销毁单例访问器实例。 */
-  ~singleton() = delete;
+  ~Singleton() = delete;
 
  public:
   /** @brief 取得单例对象。 */

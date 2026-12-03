@@ -1,14 +1,114 @@
-# faio · Fast Async IO
+<div align="center">
+
+<img src=".github/site/assets/favicon.svg" width="84" height="84" alt="faio logo" />
+
+# faio
+
+**High-Performance Cross-Platform Async I/O Runtime in Modern C++**
+
+[![C++23](https://img.shields.io/badge/C%2B%2B-23-5061cf?style=flat-square&logo=cplusplus&logoColor=white)](docs/getting-started.md)
+[![C++20 Modules](https://img.shields.io/badge/C%2B%2B20-Modules-7c3aed?style=flat-square)](cxx-module/README.md)
+[![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-12a594?style=flat-square)](docs/getting-started.md)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
+
+[Website](https://superlxh02.github.io/faio/) · [Quick start](docs/getting-started.md) · [Learn faio](docs/learn-faio.md) · [Topics](docs/topics/index.md) · [API guide](docs/api/index.md) · [API reference](https://superlxh02.github.io/faio/api/)
 
 [简体中文](README.md) | **English**
 
-[Website](https://superlxh02.github.io/faio/) · [Quick start](docs/getting-started.md) · [Learn faio](docs/learn-faio.md) · [API guide](docs/api/index.md) · [Doxygen reference](https://superlxh02.github.io/faio/api/)
+</div>
 
-faio is a C++23 asynchronous I/O library, header-only by default. Networking, files, timers and synchronization primitives are exposed as coroutine interfaces you `co_await`, while the runtime handles scheduling and I/O. The Linux backend is epoll or io_uring, macOS uses kqueue, and Windows uses IOCP; the backend is chosen at compile time, so code above it needs no platform branches. The license is Apache-2.0.
+`faio` uses `faio::Task<T>` coroutines to organize asynchronous code, providing runtime scheduling, structured concurrency, networking, filesystem I/O, synchronization primitives, and error handling. It ships as a header-only library by default and supports C++20 modules.
 
-## Quick start
+The I/O backend is selected at compile time: `io_uring` or `epoll` on Linux, `kqueue` on macOS, and `IOCP` on Windows.
 
-See [Quick start](docs/getting-started.md) for toolchains and dependency installation. The shortest Linux path that only builds `quickstart` is:
+## Highlights
+
+- **Unified coroutine model**: Lazy, move-only `faio::Task<T>` with `co_await` suspension and symmetric transfer without manual callback chains.
+- **Proactor model**: Exposes a unified completion-based async I/O interface across Linux (`io_uring` / `epoll`), macOS (`kqueue`), and Windows (`IOCP`).
+- **Work-stealing scheduler**: Supports `MULTI_THREAD` (work-stealing) and `CURRENT_THREAD` modes with configurable task scheduling attributes.
+- **Sync-to-async bridging**: Integrates blocking functions and external callback APIs into `faio::Task<T>` via `spawn_blocking` and `AwaiterFacade`.
+- **Structured concurrency & cancellation**: Includes `join`, `join_all`, `select`, `scope`, `task_group`, cooperative cancellation via `std::stop_token`, and ordered shutdown.
+- **Batteries included**: TCP / UDP / Unix domain sockets, async filesystem operations, coroutine sync primitives, `Expected<T>` + `faio::match`, OpenSSL TLS, and async subprocesses.
+
+## At a Glance
+
+```cpp
+#include <faio/faio.hpp>
+
+faio::Task<void> hello() {
+    co_await faio::stdio::println("Hello, world!");
+    co_return;
+}
+
+int main() {
+    faio::block_on(hello());
+}
+```
+
+<details>
+<summary>More examples: concurrent composition / C++20 modules / C++26 experimental entry</summary>
+
+**Concurrent composition**
+
+```cpp
+#include <chrono>
+#include <faio/faio.hpp>
+
+faio::Task<int> delayed_value(int value) {
+    co_await faio::time::sleep(std::chrono::milliseconds{10});
+    co_return value;
+}
+
+faio::Task<int> sum() {
+    auto [left, right] = co_await faio::join(delayed_value(20), delayed_value(22));
+    co_return left + right;
+}
+
+int main() {
+    const int result = faio::block_on(sum());
+    return result == 42 ? 0 : 1;
+}
+```
+
+**C++20 modules**: Replace `#include <faio/faio.hpp>` with `import faio;`. The rest of the code stays unchanged, and `<coroutine>` does not need to be included separately. Submodule entry points are listed in [cxx-module/README.md](cxx-module/README.md).
+
+**C++26 experimental entry (no `main()`, runtime annotation options; Linux + GCC 16.1 + C++26)**
+
+```cpp
+#include <meta>
+import faio.experimental;
+#include <faio-module/entry.hpp>
+
+[[= faio::experimental::main(app)]]
+[[= faio::experimental::runtime_options_t{
+    .mode_ = faio::runtime::Mode::MULTI_THREAD,
+    .workers_ = 4,
+    .max_blocking_threads_ = 16,
+    .blocking_keep_alive_ms_ = 5000,
+    .blocking_queue_limit_ = 1024}]]
+faio::Task<int> app(int, char**) {
+    co_await faio::stdio::println("Hello, world!");
+    co_return 0;
+}
+```
+
+</details>
+
+## Modules & Capabilities
+
+| Area | Capabilities | Docs |
+| --- | --- | --- |
+| **Tasks & composition** | `Task<T>`, `spawn`, `join`, `select`, `scope`, `task_group`, `SerialDomain`, `SharedTask` | [Topics](docs/topics/concurrency.md) · [API](docs/api/tasks.md) |
+| **Runtime & bridging** | Single/multi-thread work-stealing, `spawn_blocking`, `AwaiterFacade`, graceful shutdown | [Bridging](docs/topics/bridging.md) · [Shutdown](docs/topics/shutdown.md) |
+| **Networking & TLS** | TCP, UDP, Unix domain sockets, async DNS, OpenSSL TLS (`FAIO_ENABLE_TLS`) | [Network](docs/api/network.md) · [TLS](docs/api/tls.md) |
+| **Files & stdio** | Async files and directories, buffered adapters, coroutine `stdio` | [Filesystem](docs/api/filesystem.md) · [Stdio](docs/api/stdio.md) |
+| **Sync & timers** | Timers, I/O timeouts, mutexes, condvars, semaphores, latches, barriers, MPSC | [Sync](docs/topics/sync.md) · [Time](docs/api/time.md) |
+| **Errors & matching** | `Expected<T>` (`std::expected`), `faio::match`, partial progress, logging | [Errors](docs/topics/errors.md) · [Match](docs/api/match.md) |
+| **Process & experimental** | Async subprocesses (`FAIO_ENABLE_PROCESS`), C++26 entry & `stdexec` interop | [Process](docs/api/process.md) · [Experimental](docs/api/experimental.md) |
+
+## Quick Build
+
+Minimal Linux build for `quickstart` (see [docs/getting-started.md](docs/getting-started.md) for full dependencies, macOS, and Windows toolchains):
 
 ```sh
 sudo apt install -y libspdlog-dev
@@ -20,87 +120,37 @@ cmake --build --preset linux-main-release --target quickstart
 ./target/cmake-build-linux-main-release/examples/quickstart
 ```
 
-Every build writes under `target/`: CMake to `target/cmake-build-<preset>/`, Bazel to `target/bazel/`, xmake to `target/xmake/`, and the Rust comparison benchmarks to `target/cargo/`.
+<details>
+<summary>Bazel, xmake builds & CMake presets</summary>
 
-See the [quick start](docs/getting-started.md) for the macOS and Windows flows, including vcpkg dependencies, toolchains and preset selection.
+### Bazel (9.2.0) & xmake (3.0.1+)
 
-## Minimal example
-
-The program below starts two timed tasks, waits for both, and adds the results. `block_on` drives the runtime on the calling thread until the coroutine returns:
-
-```cpp
-#include <chrono>
-#include <faio/faio.hpp>
-
-faio::task<int> delayed_value(int value) {
-    co_await faio::time::sleep(std::chrono::milliseconds{10});
-    co_return value;
-}
-
-faio::task<int> sum() {
-    auto [left, right] = co_await faio::join(delayed_value(20), delayed_value(22));
-    co_return left + right;
-}
-
-int main() {
-    const int result = faio::block_on(sum());
-    return result == 42 ? 0 : 1;
-}
-```
-
-With the module build, replace `#include <faio/faio.hpp>` with `import faio;` and leave the rest unchanged. Both entry points include TLS and process interfaces when enabled at build time. Coroutine syntax needs no additional `<coroutine>` include. See the [module integration guide](cxx-module/README.md) for individual modules.
-
-## Bazel and xmake
-
-Both build systems provide header-only integration and faio module support, sharing the implementation in `include/faio/`. Bazel is pinned to 9.2.0; point `CC` at a Clang distribution with C++ module support:
+Both support header-only and module builds over the same `include/faio/` implementation:
 
 ```sh
+# Bazel (point CC to a Clang release supporting C++ modules)
 export CC="$(command -v clang)"
 bazel test --config=faio_headers //...
 bazel test --config=faio_modules --config=faio_tls --config=faio_process //...
-```
-
-`quickstart_module` only imports `faio`, so it uses the same Clang toolchain:
-
-```sh
 bazel run --config=faio_modules //examples:quickstart_module
 ```
 
-xmake needs 3.0.1 or newer. The commands below select Homebrew LLVM on macOS; in the Linux development image use `/usr/sbin/clang++` instead:
-
 ```sh
+# xmake (macOS Homebrew LLVM example; use /usr/sbin/clang++ in the Linux dev container)
 faio_cxx="$(brew --prefix llvm)/bin/clang++"
 xmake f -c -y -m release --toolchain=clang \
   --cxx="$faio_cxx" --ld="$faio_cxx" --faio_modules=y
 xmake test -j 4
-```
-
-Run the same module example after configuring:
-
-```sh
 xmake run quickstart_module
 ```
 
-For a header-only build, use `--config=faio_headers` in Bazel, or drop `--faio_modules=y` and run `xmake build quickstart_header` in xmake. Target names, downstream setup and known limits are in the [module integration guide](cxx-module/README.md) and the [build and test commands](docs/getting-started.md#faio-模块支持).
+For header-only builds, pass `--config=faio_headers` to Bazel, or omit `--faio_modules=y` and run `xmake build quickstart_header` with xmake. All build outputs go under `target/` (`target/cmake-build-<preset>/`, `target/bazel/`, `target/xmake/`, and `target/cargo/`).
 
-## Capabilities
+### CMake presets & options
 
-Public interfaces grouped by purpose:
+Configure, build, and test share the same preset names, each with `release` and `debug` variants:
 
-| Area | Interface |
-| --- | --- |
-| Tasks and concurrency | `task`, `spawn`, `join`, `select`, `scope` |
-| Runtime | single-thread and multi-thread scheduling, cooperative cancellation, bounded blocking-task service |
-| Networking and files | TCP, UDP, Unix sockets, asynchronous file and directory operations |
-| Time and synchronization | timers, timeouts, mutexes, semaphores, condition variables, bounded MPSC |
-| Optional components | OpenSSL TLS, asynchronous processes |
-| Experimental layer | C++26 reflection annotation entry, stdexec Sender/Receiver interoperability |
-
-## Build configurations
-
-CMake uses the same preset name for configure, build and test, and every preset has a `release` and a `debug` variant.
-
-| Platform | Mainline | All features |
+| Platform | Mainline (stable) | All (with experimental) |
 | --- | --- | --- |
 | Linux | `linux-main-*` | `linux-all-*` |
 | macOS | `mac-main-*` | `mac-all-*` |
@@ -108,13 +158,20 @@ CMake uses the same preset name for configure, build and test, and every preset 
 | Windows MinGW | `windows-mingw-main-*` | `windows-mingw-all-*` |
 | Windows MSVC | `windows-msvc-main-*` | `windows-msvc-all-*` |
 
-`main` enables stable features and `all` adds the experimental layer. The experimental layer requires Linux, GCC 16.1.x, matching libstdc++ 16 and C++26; the macOS and Windows `all` presets report the toolchain constraint at configure time. `scripts/bootstrap_experimental_deps.py` prepares the pinned experimental dependencies.
+The experimental layer requires Linux, GCC 16.1.x, matching libstdc++ 16, and C++26 (`scripts/bootstrap_experimental_deps.py` fetches its pinned dependencies). Common CMake options:
 
-`FAIO_ENABLE_IO_URING` selects the Linux backend at compile time. `FAIO_ENABLE_TLS` and `FAIO_ENABLE_PROCESS` control the optional components. `FAIO_BUILD_HEADERS` and `FAIO_BUILD_MODULES` select the build form, and the module form needs CMake 3.28+; `FAIO_BUILD_EXAMPLES`, `FAIO_BUILD_TESTS` and `FAIO_BUILD_BENCHMARKS` control development targets, while `FAIO_INSTALL` controls the install export.
+- `FAIO_ENABLE_IO_URING`: switches between `io_uring` and `epoll` on Linux at compile time.
+- `FAIO_ENABLE_TLS`, `FAIO_ENABLE_PROCESS`: enables OpenSSL TLS and async subprocesses.
+- `FAIO_BUILD_HEADERS`, `FAIO_BUILD_MODULES`: selects header-only or module targets (modules require CMake 3.28+).
+- `FAIO_BUILD_EXAMPLES`, `FAIO_BUILD_TESTS`, `FAIO_BUILD_BENCHMARKS`, `FAIO_INSTALL`: toggles examples, tests, benchmarks, and install exports.
+
+</details>
 
 ## Integration
 
-The header-only route takes two steps: install spdlog, then point the source dependency at faio:
+### Header-only (CMake)
+
+Install `spdlog`, add faio via `add_subdirectory` (or `find_package(faio CONFIG REQUIRED)` after installing), and link `faio::faio`:
 
 ```cmake
 set(FAIO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -124,33 +181,35 @@ add_subdirectory(third_party/faio)
 target_link_libraries(my_app PRIVATE faio::faio)
 ```
 
-An installed consumer uses `find_package(faio CONFIG REQUIRED)` instead. The `faio::faio` target carries C++23, include paths, the thread library and spdlog, plus dependencies for TLS and processes enabled at build time. Keep linking `faio::faio` and including `<faio/faio.hpp>` when enabling either component.
+`faio::faio` propagates C++23, include paths, threads, `spdlog`, and any enabled TLS or process dependencies. Keep linking `faio::faio` and including `<faio/faio.hpp>` when optional components are turned on.
 
-For the module form, build and install the module package, then use `find_package(faioModules CONFIG REQUIRED)` and link `faio::module`. `import faio;` exports enabled TLS and process interfaces. Individual imports include `faio.coroutine`, `faio.io` and `faio.net`. Bazel consumers depend on `//cxx-module:faio`, and xmake consumers use `add_deps("faio_module")`. The module requires a matching compiler, standard library and build configuration; details are in the [module integration guide](cxx-module/README.md).
+### C++20 modules
 
-## Docker
+After installing the module package, use `find_package(faioModules CONFIG REQUIRED)` and link `faio::module`. Bazel consumers depend on `//cxx-module:faio`; xmake consumers use `add_deps("faio_module")`. The consumer must match the provider's compiler, standard library, and build settings; see [cxx-module/README.md](cxx-module/README.md).
 
-The repository defines four images:
+<details>
+<summary>Docker development & build images</summary>
 
 | File | Purpose |
 | --- | --- |
-| [docker/dev-image.dockerfile](docker/dev-image.dockerfile) | CLion toolchain environment, system dependencies and a fallback vcpkg |
-| [docker/duild-all.dockerfile](docker/duild-all.dockerfile) | GCC 16.1, all-feature build |
-| [docker/build-main.dockerfile](docker/build-main.dockerfile) | Clang 23, stable-feature build, with GCC also installed |
-| [Dockerfile](Dockerfile) | Default all-feature build |
+| [docker/dev-image.dockerfile](docker/dev-image.dockerfile) | CLion / Dev Container environment (Clang 23, GCC 16.1, Bazel 9.2.0, xmake 3.0.9) |
+| [docker/duild-all.dockerfile](docker/duild-all.dockerfile) | GCC 16.1 all-feature build |
+| [docker/build-main.dockerfile](docker/build-main.dockerfile) | Clang 23 stable-feature build |
+| [Dockerfile](Dockerfile) | Default all-feature build (matches `duild-all.dockerfile`) |
 
-The development image ships Bazel 9.2.0 and xmake 3.0.9, so all three build systems work inside the container. Commands and image configuration are in the [Docker guide](docker/README.md).
+Build commands and container setup are in [docker/README_EN.md](docker/README_EN.md).
 
-## Documentation
+</details>
 
-- [Quick start](docs/getting-started.md): dependencies, platform toolchains, build, module entry points and integration.
-- [Learn faio](docs/learn-faio.md): an introduction built around the quickstart and tcp_echo_server examples, plus topic guides and a glossary.
-- [API guide](docs/api/index.md): public headers, calling conventions and lifetimes.
-- [API reference](docs/api-reference.md): types, functions and overloads.
-- [Documentation tools](.github/site/README.md): local build and site maintenance.
+## Further Reading
 
-Complete programs are in [examples](examples/README.md); performance benchmarks are in [benchmark](benchmark/README.md).
+- [Quick start](docs/getting-started.md): toolchains, dependencies, and downstream integration.
+- [Learn faio](docs/learn-faio.md): walkthroughs, core topics, and [glossary](docs/glossary.md).
+- [API guide](docs/api/index.md) · [API reference](docs/api-reference.md): public headers and Doxygen search.
+- [Examples](examples/README.md) · [Benchmarks](benchmark/README_EN.md) · [Scripts](scripts/README.md) · [Site tools](.github/site/README.md).
 
-The project documentation and API descriptions are in Chinese.
+> Project documentation and Doxygen comments are written in Chinese.
+
+## License
 
 [Apache-2.0](LICENSE)

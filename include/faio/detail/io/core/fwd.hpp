@@ -4,15 +4,38 @@
  */
 #pragma once
 #include <memory>
+#include <exception>
 
 namespace faio::io::detail {
 /** @brief I/O 资源与操作的归属域。 */
-class io_domain;
+class IoDomain;
 /** @brief I/O 资源放置组。 */
-class io_placement_group;
+class IoPlacementGroup;
 /** @brief 原生 I/O 资源的共享状态。 */
-struct resource_state;
+class ResourceState;
 /** @brief I/O 操作的提交与完成状态。 */
-struct operation_state;
-using resource_ptr = std::shared_ptr<resource_state>;
+class OperationState;
+
+/** @brief 不要求前置声明处完整类型的具体节点释放器。 */
+class operation_deleter {
+ public:
+  operation_deleter() = default;
+
+  template <class T>
+  operation_deleter(std::default_delete<T>) noexcept
+      : destroy_([](OperationState* operation) noexcept { delete static_cast<T*>(operation); }) {}
+
+  void operator()(OperationState* operation) const noexcept {
+    if (operation) {
+      if (!destroy_)
+        std::terminate();
+      destroy_(operation);
+    }
+  }
+
+  void (*destroy_)(OperationState*) noexcept {};
+};
+
+using OperationOwner = std::unique_ptr<OperationState, operation_deleter>;
+using ResourcePtr = std::shared_ptr<ResourceState>;
 }  // namespace faio::io::detail

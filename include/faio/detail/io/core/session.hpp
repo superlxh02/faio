@@ -14,27 +14,27 @@ namespace faio::io::detail {
  * 已持有的非递归驱动锁。驱动域与业务默认域分别保存于线程上下文；
  * 析构仅恢复驱动会话，不改变业务资源的归属。
  */
-class driver_session_guard {
+class DriverSessionGuard {
  public:
   /** @brief 构造 I/O 驱动会话保护。 */
-  explicit driver_session_guard(io_domain* domain) noexcept
+  explicit DriverSessionGuard(IoDomain* domain) noexcept
       : previous_(
-            std::exchange(::faio::detail::current_thread_context().io.driver_domain, domain)) {}
+            std::exchange(::faio::detail::current_thread_context().io_.driver_domain_, domain)) {}
 
   /** @brief 禁止复制构造 I/O 驱动会话保护。 */
-  driver_session_guard(const driver_session_guard&) = delete;
+  DriverSessionGuard(const DriverSessionGuard&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  driver_session_guard& operator=(const driver_session_guard&) = delete;
+  DriverSessionGuard& operator=(const DriverSessionGuard&) = delete;
 
   /** @brief 销毁 I/O 驱动会话保护。 */
-  ~driver_session_guard() {
+  ~DriverSessionGuard() {
     if (auto* context = ::faio::detail::try_current_thread_context())
-      context->io.driver_domain = previous_;
+      context->io_.driver_domain_ = previous_;
   }
 
  private:
-  io_domain* previous_; /**< 仅借用域地址；实际域租约须由驱动器或调用方在借用期间保持有效。 */
+  IoDomain* previous_; /**< 仅借用域地址；实际域租约须由驱动器或调用方在借用期间保持有效。 */
 };
 
 }  // namespace faio::io::detail

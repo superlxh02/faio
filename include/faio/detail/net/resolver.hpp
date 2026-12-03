@@ -18,17 +18,18 @@ namespace faio::net::detail {
  *  @brief 拥有 DNS 参数的地址规格；构造时复制字符串，允许临时 string_view
  * 输入。
  */
-struct host_port {
-  std::string host;    /**< 主机名或纯数字 IPv4/IPv6，可包含 IPv6 scope。 */
-  std::string service; /**< 十进制端口或系统服务名。 */
+class HostPort {
+ public:
+  std::string host_;    /**< 主机名或纯数字 IPv4/IPv6，可包含 IPv6 scope。 */
+  std::string service_; /**< 十进制端口或系统服务名。 */
 
   /** @brief 复制主机名与服务参数，供异步地址解析使用。 */
-  host_port(std::string_view hostname, std::uint16_t port)
-      : host{hostname}, service{std::to_string(port)} {}
+  HostPort(std::string_view hostname, std::uint16_t port)
+      : host_{hostname}, service_{std::to_string(port)} {}
 
   /** @brief 复制主机名与服务参数，供异步地址解析使用。 */
-  host_port(std::string_view hostname, std::string_view service_name)
-      : host{hostname}, service{service_name} {}
+  HostPort(std::string_view hostname, std::string_view service_name)
+      : host_{hostname}, service_{service_name} {}
 };
 
 /**
@@ -40,25 +41,25 @@ struct host_port {
  * @details getaddrinfo 只在 resolver executor 上执行，不阻塞协程 worker。
  * 结果保留 resolver 错误域；EAI_SYSTEM 则保留实际的 errno。不提供 DNS TTL 缓存。
  */
-inline auto lookup_host(io::io_context context,
+inline auto lookup_host(io::IoContext context,
                         std::string host,
                         std::string service,
-                        int socket_type = SOCK_STREAM) -> task<expected<std::vector<endpoint>>> {
+                        int socket_type = SOCK_STREAM) -> Task<Expected<std::vector<Endpoint>>> {
   if (host.find('\0') != std::string::npos || service.find('\0') != std::string::npos)
     co_return std::unexpected{make_error(EINVAL)};
   unsigned port{};
   const auto [end, error] = std::from_chars(service.data(), service.data() + service.size(), port);
   if (!service.empty() && error == std::errc{} && end == service.data() + service.size()
       && port <= 65535) {
-    if (auto numeric = endpoint::numeric_parse(host, static_cast<std::uint16_t>(port)))
-      co_return std::vector<endpoint>{*numeric};
+    if (auto numeric = Endpoint::numeric_parse(host, static_cast<std::uint16_t>(port)))
+      co_return std::vector<Endpoint>{*numeric};
   }
   auto resolver = context.resolver();
   co_return co_await blocking::call_on(
       context,
       [host = std::move(host),
        service = std::move(service),
-       socket_type]() -> expected<std::vector<endpoint>> {
+       socket_type]() -> Expected<std::vector<Endpoint>> {
         if (auto initialized = initialize_resolver(); !initialized)
           return std::unexpected{initialized.error()};
         addrinfo hints{};
@@ -70,11 +71,11 @@ inline auto lookup_host(io::io_context context,
           return std::unexpected{resolver_error(failure)};
         }
         std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)> owner{result, &::freeaddrinfo};
-        std::vector<endpoint> addresses;
+        std::vector<Endpoint> addresses;
         for (const auto* entry = result; entry; entry = entry->ai_next) {
           if (entry->ai_family != AF_INET && entry->ai_family != AF_INET6)
             continue;
-          endpoint address{entry->ai_addr, entry->ai_addrlen};
+          Endpoint address{entry->ai_addr, entry->ai_addrlen};
           if (std::find(addresses.begin(), addresses.end(), address) == addresses.end())
             addresses.push_back(address);
         }
@@ -86,35 +87,35 @@ inline auto lookup_host(io::io_context context,
 }
 
 /** @brief 解析主机名和端口，返回去重的 IPv4/IPv6 端点。 */
-inline auto lookup_host(io::io_context context, std::string host, std::uint16_t port)
-    -> task<expected<std::vector<endpoint>>> {
+inline auto lookup_host(io::IoContext context, std::string host, std::uint16_t port)
+    -> Task<Expected<std::vector<Endpoint>>> {
   co_return co_await lookup_host(std::move(context), std::move(host), std::to_string(port));
 }
 
 /** @brief 解析主机名和端口，返回去重的 IPv4/IPv6 端点。 */
 inline auto lookup_host(std::string host, std::uint16_t port)
-    -> task<expected<std::vector<endpoint>>> {
-  co_return co_await lookup_host(io::io_context::current(), std::move(host), std::to_string(port));
+    -> Task<Expected<std::vector<Endpoint>>> {
+  co_return co_await lookup_host(io::IoContext::current(), std::move(host), std::to_string(port));
 }
 
 /** @brief 持有端点文本，数字地址直接解析，域名交给现有 resolver 服务。 */
-inline auto lookup_endpoint(io::io_context context, std::string text, int socket_type = SOCK_STREAM)
-    -> task<expected<std::vector<endpoint>>> {
+inline auto lookup_endpoint(io::IoContext context, std::string text, int socket_type = SOCK_STREAM)
+    -> Task<Expected<std::vector<Endpoint>>> {
   const auto parts = split_endpoint(text);
   if (!parts)
     co_return std::unexpected{parts.error()};
-  if (auto numeric = endpoint::numeric_parse(parts->host, parts->port))
-    co_return std::vector<endpoint>{*numeric};
+  if (auto numeric = Endpoint::numeric_parse(parts->host_, parts->port_))
+    co_return std::vector<Endpoint>{*numeric};
   // Bracketed input is already known to be IPv6, so a bad scope is a parse error.
   if (text.starts_with('['))
     co_return std::unexpected{make_error(EINVAL)};
   co_return co_await lookup_host(
-      std::move(context), std::string{parts->host}, std::to_string(parts->port), socket_type);
+      std::move(context), std::string{parts->host_}, std::to_string(parts->port_), socket_type);
 }
 }  // namespace faio::net::detail
 
 namespace faio::net {
-using host_port = detail::host_port;
+using HostPort = detail::HostPort;
 using detail::lookup_host;
 }  // namespace faio::net
 #endif

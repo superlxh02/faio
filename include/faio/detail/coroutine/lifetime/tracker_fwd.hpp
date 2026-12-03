@@ -6,5 +6,5 @@
 
 namespace faio::detail {
 /** @brief 结构化子任务计数器。 */
-struct task_tracker;
+class TaskTracker;
 }  // namespace faio::detail

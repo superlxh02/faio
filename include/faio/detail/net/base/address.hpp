@@ -11,12 +11,13 @@
 namespace faio::net::detail {
 /**  @brief 查询对端；长度使用地址存储容量，兼容 IPv6 与 Unix pathname。 */
 template <class T, class Addr>
-struct impl_peer_addr {
+class ImplPeerAddr {
+ public:
   /** @brief 查询 socket 的对端地址。 */
-  [[nodiscard]] auto peer_addr() const noexcept -> expected<Addr> {
+  [[nodiscard]] auto peer_addr() const noexcept -> Expected<Addr> {
     const auto* object = static_cast<const T*>(this);
     return io::detail::with_resource(
-        object->resource(), io::interest::NONE, [&]() -> expected<Addr> {
+        object->resource(), io::Interest::NONE, [&]() -> Expected<Addr> {
           Addr address{};
           socklen_t length{Addr::capacity()};
           if (::getpeername(object->fd(), address.sockaddr(), &length) < 0)
@@ -30,12 +31,13 @@ struct impl_peer_addr {
 
 /**  @brief 查询本地地址；bind(端口0) 后可获得内核分配的实际端口。 */
 template <class T, class Addr>
-struct impl_local_addr {
+class ImplLocalAddr {
+ public:
   /** @brief 查询 socket 的本地地址。 */
-  [[nodiscard]] auto local_addr() const noexcept -> expected<Addr> {
+  [[nodiscard]] auto local_addr() const noexcept -> Expected<Addr> {
     const auto* object = static_cast<const T*>(this);
     return io::detail::with_resource(
-        object->resource(), io::interest::NONE, [&]() -> expected<Addr> {
+        object->resource(), io::Interest::NONE, [&]() -> Expected<Addr> {
           Addr address{};
           socklen_t length{Addr::capacity()};
           if (::getsockname(object->fd(), address.sockaddr(), &length) < 0)

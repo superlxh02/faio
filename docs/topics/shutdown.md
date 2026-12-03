@@ -1,42 +1,29 @@
 # 优雅停机
 
-程序退出时，数据库连接可能还在写，客户端请求可能处理到一半，直接停线程会留下未完成的写入。优雅停机需要决定何时停、怎样通知各部分停、以及怎样等它们真正停完。
+服务退出时，往往还有在途请求、未刷盘的缓冲或未关闭的连接，直接终止线程会留下残缺状态。faio 中的优雅停机按**触发停机信号 → 通知在途任务退出 → 等待任务排空后关闭运行时**三步推进。
 
-## 停机分三步
+## 1. 触发停机信号
 
-不管用什么语言，优雅停机都绕不开这三件事：
+命令行服务最常见的退出触发来自操作系统信号。faio 本身不内置信号监听，你可以结合 `std::signal` 或项目已有的信号处理机制，把外部事件转成一个协程可以等待的通知。
 
-1. **决定何时停机**：收到退出信号、达到某个条件，或者用户主动取消；
-2. **通知所有相关部分**：让每个任务都知道该收尾了；
-3. **等待它们退出**：确认收尾完成，再释放资源和关闭运行时。
-
-faio 为每一步都提供了工具。这一步步来。
-
-## 第一步：决定何时停机
-
-最常见的触发条件是操作系统信号，比如终端里的 Ctrl+C。faio 本身不提供信号监听，你可以用同步的 `std::signal`，或者接入自己项目的信号处理，然后把信号转成一个停止请求。
-
-多个停机条件也可以合并。比如"收到 Ctrl+C"或"客户端主动断开"任一发生就停：
+如果停机条件不止一个（比如收到 `Ctrl+C` 或控制连接断开任一发生就退出），可以把不同来源都汇集到同一个通道里：
 
 ```cpp
-faio::task<void> wait_for_shutdown(faio::sync::mpsc<void>& signals) {
-  // 把各种停机来源汇集到同一个通道
+faio::Task<void> wait_for_shutdown(faio::sync::Mpsc<void>& signals) {
   co_await signals.recv();
 }
 ```
 
-也可以用 `select()` 同时等几个来源，谁先到就算谁。这一点在[协程与并发](../api/tasks.md)那一章讲过。
+也可以用 `select()` 同时等待多个触发任务，谁先到达就立刻进入停机流程（用法见[协程并发组合](concurrency.md#select第一个结束的胜出)）。在单元测试或内部任务里，停机条件往往就是一个直接的 `request_stop()` 调用。重点在于把停机条件统一抽象成一个任务能观察到的信号。
 
-很多应用并不需要信号监听。测试里就是一个显式的停止请求，服务内部出错了也可以主动触发。关键是让"停机"变成一个能被任务观察到的信号。
+## 2. 协作通知任务退出
 
-## 第二步：通知各部分
+faio 的取消机制是**协作式**的。调用 `request_stop()` 只是发出停止信号，不会强行打断线程，也不会在半路直接销毁协程帧；任务自己决定在安全点退出，因此有机会刷出缓冲、关闭句柄并归还外部租约。
 
-faio 的取消是**协作式**的：`request_stop()` 只是提出请求，任务自己决定什么时候退出。这与"强杀线程"有本质区别：任务有机会关闭文件、写回状态、释放借用。
-
-任务通过停止令牌观察请求：
+在协程里，通过 `this_coro::stop_token()` 获取当前任务的停止令牌，在循环或关键步骤中检查它：
 
 ```cpp
-faio::task<void> worker() {
+faio::Task<void> worker() {
   const auto token = co_await faio::this_coro::stop_token();
   while (!token.stop_requested()) {
     // 处理一项工作
@@ -46,29 +33,29 @@ faio::task<void> worker() {
 }
 ```
 
-`join_handle::request_stop()` 可以让单个任务停；`scope` 和 `task_group` 的上下文也有 `request_stop()`，影响一组任务。
+单个任务可以通过 `JoinHandle::request_stop()` 通知停止；一整组任务则可以通过 `ScopeContext::request_stop()` 或 `TaskGroupContext::request_stop()` 统一通知。
 
-如果任务在等待同步原语，停止会让 `wait()` 抛出 `operation_cancelled`。捕获它，然后走正常的收尾路径：
+如果任务正挂在定时器或同步原语的等待点上，停止请求会让等待抛出 `OperationCancelled`。捕获该异常并完成异步清理后，继续向上传播即可：
 
 ```cpp
 try {
   co_await latch.wait();
-} catch (const faio::operation_cancelled&) {
+} catch (const faio::OperationCancelled&) {
   co_await cleanup();
   throw;
 }
 ```
 
-想让清理逻辑无论成功失败都跑，用 `with_cleanup(body, cleanup)`。它把 `task_exit` 传给你，告诉你任务是成功、失败还是被取消。
+如果一段异步清理逻辑无论成功、失败还是被取消都必须执行，直接用 `with_cleanup(body, cleanup)` 会更稳妥，它会把 `task_exit_t` 传给清理协程，避免在多条退出路径上漏写收尾代码。
 
-## 第三步：等待退出
+## 3. 等待任务排空
 
-`request_stop()` 返回时，任务**未必已经退出**。它只是收到了请求，可能还在处理当前一项工作，或者正在执行异步清理。所以必须等。
+`request_stop()` 返回只表示通知已发出，并不代表任务已经退出，它可能仍在执行最后一次循环或异步清理。在任务全部退出前销毁共享资源，是停机逻辑中最常见的错误。
 
-结构化并发在这里帮了大忙。`scope` 和 `task_group` 在主体返回时会排空自己接纳的所有孩子，不用你一个个去 `co_await`：
+使用结构化并发可以省去手工收集句柄的麻烦。`scope` 和 `task_group` 会在主体返回前自动排空自己接纳的全部子任务：
 
 ```cpp
-co_await faio::scope([&](faio::scope_context& owner) -> faio::task<void> {
+co_await faio::scope([&](faio::ScopeContext& owner) -> faio::Task<void> {
   owner.spawn(worker());
   owner.spawn(worker());
   owner.request_stop();             // 通知这一组
@@ -77,38 +64,38 @@ co_await faio::scope([&](faio::scope_context& owner) -> faio::task<void> {
 // 到这里可以安全释放它们借用的资源
 ```
 
-`task_group` 还会汇报每个孩子的终态，方便你确认是否有任务没按预期退出。
+如果除了等待退出，还需要知道每个子任务最终是正常结束、抛了异常还是因停止退出，使用 `task_group` 可以直接从返回的 `group_result_t` 里拿到完整摘要。
 
 ## 关闭运行时
 
-所有任务收尾之后，才轮到关闭运行时。faio 提供两个策略：
+等所有业务任务都收尾退出之后，最后一步才是关闭运行时。faio 提供两种关闭策略：
 
 ```cpp
-faio::runtime::shutdown(faio::io::shutdown_policy::DRAIN);      // 排空
-faio::runtime::shutdown(faio::io::shutdown_policy::CANCEL_ALL); // 取消全部
+faio::runtime::shutdown(faio::io::ShutdownPolicy::DRAIN);      // 排空
+faio::runtime::shutdown(faio::io::ShutdownPolicy::CANCEL_ALL); // 取消全部
 ```
 
 | 策略 | 行为 |
 | --- | --- |
-| `drain` | 等待在途操作自然完成，再关闭。需要每个常驻任务都有退出路径 |
-| `cancel_all` | 取消所有在途操作，尽快关闭 |
+| `DRAIN` | 等待在途操作与已提交任务自然完成再关闭，要求常驻任务具备退出路径 |
+| `CANCEL_ALL` | 取消在途操作并尽快结束运行时 |
 
-默认运行时 `faio::runtime::shutdown()` 用 `drain`；运行时实例的 `shutdown()` 默认用 `cancel_all`，`stop()` 默认用 `drain`。调用时注意区分。
+调用时留意各入口的默认策略：默认运行时的 `faio::runtime::shutdown()` 默认用 `DRAIN`；独立运行时实例的 `shutdown()` 默认用 `CANCEL_ALL`，而 `stop()` 默认用 `DRAIN`。
 
-`drain` 有个前提：**在无限循环里监听的任务不会自己停**。faio 不会替你发明服务的停止条件。如果你有一个 `for(;;) { accept() }` 的循环，必须先用停止令牌让它退出来，再调 `drain`，否则会一直等下去。
+使用 `DRAIN` 时要记住一个前提：**死循环里的监听任务不会自己退出**。如果写了 `for (;;) { co_await listener->accept(); }` 却没有在循环条件或停止令牌上留出口，直接调 `DRAIN` 只会一直等下去。应该先通过停止令牌让监听循环退出，再排空关闭。
 
-另外两条限制：
+此外还有两条使用约束：
 
-- 不要在运行时 worker 上调用 `shutdown()` 或 `configure()`，会抛 `std::logic_error`；
-- 默认运行时关闭后不能重新启动。要关闭，先在一个普通线程上完成所有等待。
+- 不要在运行时 worker 线程里调用 `shutdown()` 或 `configure()`，否则会直接抛出 `std::logic_error`。
+- 默认运行时一旦关闭就无法重新启动，因此要在普通同步线程上确认所有等待结束后再调用关闭。
 
-## 一个完整的服务骨架
+## 完整服务骨架
 
-把这些串起来，一个可停机的服务大致长这样：
+把上面三步组合起来，一个具备完整停机路径的服务骨架如下：
 
 ```cpp
-faio::task<void> run_service(faio::sync::mpsc<void>& shutdown_signal) {
-  co_await faio::scope([&](faio::scope_context& owner) -> faio::task<void> {
+faio::Task<void> run_service(faio::sync::Mpsc<void>& shutdown_signal) {
+  co_await faio::scope([&](faio::ScopeContext& owner) -> faio::Task<void> {
     owner.spawn(accept_loop());          // 内部检查 stop_token
     co_await shutdown_signal.recv();     // 等到停机信号
     owner.request_stop();                // 通知整组退出
@@ -116,21 +103,17 @@ faio::task<void> run_service(faio::sync::mpsc<void>& shutdown_signal) {
 }
 
 int main() {
-  faio::runtime::current_thread_runtime runtime;
-  runtime.block_on(run_service(signals));
-  // 任务都退干净了，运行时可以安全销毁
+  faio::block_on(run_service(signals));
+  // 任务已全部退出，可以安全销毁外部资源
 }
 ```
 
-关键点在顺序：先让 accept 循环观察到停止并退出，再让 scope 排空所有孩子，最后运行时才结束。每一步都等上一步真正完成。
+执行顺序如下：收到停机信号后调用 `owner.request_stop()` 让 `accept_loop()` 和连接任务退出，等待 `scope` 排空所有子任务，最后 `block_on()` 返回。独立运行时实例调用 `stop()` 的测试代码可参考 `tests/test_coroutine.cpp`。
 
-## 运行看看
+## 常见误区
 
-停机逻辑散落在各个测试里，没有单独的示例程序。想看真实的调用方式，可以读 `tests/test_coroutine_on.cpp` 里对运行时实例 `stop()` 的用法。
-
-## 下一步
-
-停机讲的是怎么让任务体面地退出。下一个问题是任务失败时怎么办：错误该怎么表达、怎么传递、什么时候该转成异常。见[错误处理](errors.md)。
-
+- **发完 `request_stop()` 就直接析构共享资源**：`request_stop()` 只是发出停止信号，任务可能仍在执行最后一次循环或异步清理，必须等 `scope`、`task_group` 或 `JoinHandle` 排空后再释放资源。
+- **捕获 `OperationCancelled` 后吞掉不重抛**：如果只做部分清理却不继续 `throw;`，上层组合器会误判任务为正常结束，破坏取消传播链；必须执行的收尾逻辑建议直接用 `with_cleanup()`。
+- **在循环中忽略 `stop_requested()` 与挂起让出**：CPU 密集型或纯内存循环若不检查 `this_coro::stop_token()`，任务将无法及时响应停机请求。
 
 [上一章：同步与异步桥接](bridging.md) · [下一章：错误处理 →](errors.md)

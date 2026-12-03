@@ -4,6 +4,7 @@
  */
 #pragma once
 #include "faio/detail/fs/provider/directory_cursor.hpp"
+#include "faio/detail/fs/provider/unix_file_service.hpp"
 #include "faio/detail/io/stream/algorithms.hpp"
 #include "faio/detail/fs/core/remove_options.hpp"
 #include "faio/detail/fs/file.hpp"
@@ -18,67 +19,56 @@
 namespace faio::fs {
 namespace detail {
 /**  @brief 查询路径属性时直接提交 STATX；仅在原生操作码不可用时使用 stat/lstat 服务。 */
-inline task<expected<file_metadata>> metadata_path(io::io_context context,
-                                                   path filename,
-                                                   bool follow) {
-#if defined(__linux__)
-  if (io::supports_native(context, io::detail::operation_kind::STATX))
-    co_return co_await native_metadata_awaiter{
-        std::move(context), AT_FDCWD, filename.native(), follow ? 0 : AT_SYMLINK_NOFOLLOW};
-#endif
-  co_return co_await blocking::call(
-      std::move(context), [filename = std::move(filename), follow]() -> expected<file_metadata> {
-        struct stat value{};
-        if (follow ? ::stat(filename.c_str(), &value) : ::lstat(filename.c_str(), &value))
-          return std::unexpected{make_error(errno)};
-        return file_metadata{value};
-      });
+inline Task<Expected<FileMetadata>> metadata_path(io::IoContext context,
+                                                  Path filename,
+                                                  bool follow) {
+  co_return co_await FileMetadataService{std::move(context), AT_FDCWD, std::move(filename), follow};
 }
 
 /**  @brief 创建相对于 fd 的请求，独立持有两条路径，不引用临时参数。 */
-template <io::detail::operation_kind Kind>
-struct path_operation {
-  path source;      /**< 文件系统操作的源路径副本。 */
-  path destination; /**< 目标文件系统路径的副本，在异步操作执行期间保持有效。 */
-  int argument{};   /**< 由具体操作解释的首个原生整数参数。 */
-  int flags{};      /**< 本次原生操作的标志位，按对应系统调用语义解释。 */
+template <io::detail::OperationKind Kind>
+class path_operation {
+ public:
+  Path source_;      /**< 文件系统操作的源路径副本。 */
+  Path destination_; /**< 目标文件系统路径的副本，在异步操作执行期间保持有效。 */
+  int argument_{};   /**< 由具体操作解释的首个原生整数参数。 */
+  int flags_{};      /**< 本次原生操作的标志位，按对应系统调用语义解释。 */
 
-  /** @brief 返回当前文件请求的操作类型。 */
-  static constexpr io::detail::operation_kind kind() noexcept { return Kind; }
-
-  /** @brief 将紧凑请求展开为完整请求，固定地址、移交资源租约并初始化低频字段。 */
-  io::detail::io_request into_request() && {
-    io::detail::io_request request;
-    request.kind = Kind;
-    request.fd = AT_FDCWD;
-    request.path = source.native();
-    request.flags = flags;
-    if constexpr (Kind == io::detail::operation_kind::RENAMEAT
-                  || Kind == io::detail::operation_kind::LINKAT
-                  || Kind == io::detail::operation_kind::SYMLINKAT)
-      request.path2 = destination.native();
-    if constexpr (Kind == io::detail::operation_kind::RENAMEAT
-                  || Kind == io::detail::operation_kind::LINKAT)
-      request.argument2 = AT_FDCWD;
-    if constexpr (Kind == io::detail::operation_kind::MKDIRAT)
-      request.argument = argument;
+  /** @brief 生成当前路径操作的具体原生参数。 */
+  auto native_parameters() && {
+    io::detail::TypedRequest<Kind> request;
+    request.fd_ = AT_FDCWD;
+    request.path_ = source_.native();
+    if constexpr (Kind == io::detail::OperationKind::UNLINKAT
+                  || Kind == io::detail::OperationKind::RENAMEAT
+                  || Kind == io::detail::OperationKind::LINKAT)
+      request.flags_ = flags_;
+    if constexpr (Kind == io::detail::OperationKind::RENAMEAT
+                  || Kind == io::detail::OperationKind::LINKAT
+                  || Kind == io::detail::OperationKind::SYMLINKAT)
+      request.path2_ = destination_.native();
+    if constexpr (Kind == io::detail::OperationKind::RENAMEAT
+                  || Kind == io::detail::OperationKind::LINKAT)
+      request.argument2_ = AT_FDCWD;
+    if constexpr (Kind == io::detail::OperationKind::MKDIRAT)
+      request.argument_ = argument_;
     return request;
   }
 
   /** @brief 执行当前文件请求的同步回退调用。 */
-  expected<void> operator()() const noexcept {
+  Expected<void> operator()() const noexcept {
     int result;
-    if constexpr (Kind == io::detail::operation_kind::RENAMEAT)
-      result = ::rename(source.c_str(), destination.c_str());
-    else if constexpr (Kind == io::detail::operation_kind::LINKAT)
-      result = ::link(source.c_str(), destination.c_str());
-    else if constexpr (Kind == io::detail::operation_kind::SYMLINKAT)
-      result = ::symlink(source.c_str(), destination.c_str());
-    else if constexpr (Kind == io::detail::operation_kind::MKDIRAT)
-      result = ::mkdir(source.c_str(), static_cast<mode_t>(argument));
+    if constexpr (Kind == io::detail::OperationKind::RENAMEAT)
+      result = ::rename(source_.c_str(), destination_.c_str());
+    else if constexpr (Kind == io::detail::OperationKind::LINKAT)
+      result = ::link(source_.c_str(), destination_.c_str());
+    else if constexpr (Kind == io::detail::OperationKind::SYMLINKAT)
+      result = ::symlink(source_.c_str(), destination_.c_str());
+    else if constexpr (Kind == io::detail::OperationKind::MKDIRAT)
+      result = ::mkdir(source_.c_str(), static_cast<mode_t>(argument_));
     else {
-      static_assert(Kind == io::detail::operation_kind::UNLINKAT);
-      result = flags & AT_REMOVEDIR ? ::rmdir(source.c_str()) : ::unlink(source.c_str());
+      static_assert(Kind == io::detail::OperationKind::UNLINKAT);
+      result = flags_ & AT_REMOVEDIR ? ::rmdir(source_.c_str()) : ::unlink(source_.c_str());
     }
     if (result)
       return std::unexpected{make_error(errno)};
@@ -88,21 +78,21 @@ struct path_operation {
 }  // namespace detail
 
 /**  @brief 跟随符号链接取得目标属性；uring 使用原生 STATX。 */
-inline auto metadata(io::io_context context, path filename) {
+inline auto metadata(io::IoContext context, Path filename) {
   return detail::metadata_path(std::move(context), std::move(filename), true);
 }
 
 /**  @brief 取得链接本身的属性，保留 POSIX 路径中非 UTF-8 的字节。 */
-inline auto symlink_metadata(io::io_context context, path filename) {
+inline auto symlink_metadata(io::IoContext context, Path filename) {
   return detail::metadata_path(std::move(context), std::move(filename), false);
 }
 
 /** @brief 设置目标文件的权限。 */
-inline auto set_permissions(io::io_context context,
-                            path filename,
-                            ::faio::fs::permissions permissions) {
+inline auto set_permissions(io::IoContext context,
+                            Path filename,
+                            ::faio::fs::Permissions permissions) {
   return blocking::call(std::move(context),
-                        [filename = std::move(filename), permissions]() -> expected<void> {
+                        [filename = std::move(filename), permissions]() -> Expected<void> {
                           if (::chmod(filename.c_str(), static_cast<mode_t>(permissions.bits())))
                             return std::unexpected{make_error(errno)};
                           return {};
@@ -110,8 +100,8 @@ inline auto set_permissions(io::io_context context,
 }
 
 /** @brief 解析符号链接并返回规范化绝对路径。 */
-inline auto canonicalize(io::io_context context, path filename) {
-  return blocking::call(std::move(context), [filename = std::move(filename)]() -> expected<path> {
+inline auto canonicalize(io::IoContext context, Path filename) {
+  return blocking::call(std::move(context), [filename = std::move(filename)]() -> Expected<Path> {
     std::error_code error;
     auto result = std::filesystem::canonical(filename, error);
     if (error)
@@ -121,52 +111,52 @@ inline auto canonicalize(io::io_context context, path filename) {
 }
 
 /** @brief 将路径重命名或移动到目标位置。 */
-inline auto rename(io::io_context context, path source, path destination) {
+inline auto rename(io::IoContext context, Path source, Path destination) {
   return detail::void_file_request(std::move(context),
-                                   detail::path_operation<io::detail::operation_kind::RENAMEAT>{
+                                   detail::path_operation<io::detail::OperationKind::RENAMEAT>{
                                        std::move(source), std::move(destination)});
 }
 
 /** @brief 删除一个文件或符号链接路径。 */
-inline auto remove_file(io::io_context context, path filename) {
+inline auto remove_file(io::IoContext context, Path filename) {
   return detail::void_file_request(
       std::move(context),
-      detail::path_operation<io::detail::operation_kind::UNLINKAT>{std::move(filename), {}});
+      detail::path_operation<io::detail::OperationKind::UNLINKAT>{std::move(filename), {}});
 }
 
 /** @brief 为已有文件创建硬链接。 */
-inline auto hard_link(io::io_context context, path source, path destination) {
+inline auto hard_link(io::IoContext context, Path source, Path destination) {
   return detail::void_file_request(std::move(context),
-                                   detail::path_operation<io::detail::operation_kind::LINKAT>{
+                                   detail::path_operation<io::detail::OperationKind::LINKAT>{
                                        std::move(source), std::move(destination)});
 }
 
 /** @brief 创建指向指定目标的符号链接。 */
-inline auto symlink(io::io_context context, path source, path destination) {
+inline auto symlink(io::IoContext context, Path source, Path destination) {
   return detail::void_file_request(std::move(context),
-                                   detail::path_operation<io::detail::operation_kind::SYMLINKAT>{
+                                   detail::path_operation<io::detail::OperationKind::SYMLINKAT>{
                                        std::move(source), std::move(destination)});
 }
 
 /** @brief 创建单个目录。 */
-inline auto create_dir(io::io_context context,
-                       path filename,
-                       ::faio::fs::permissions permissions = ::faio::fs::permissions{
+inline auto create_dir(io::IoContext context,
+                       Path filename,
+                       ::faio::fs::Permissions permissions = ::faio::fs::Permissions{
                            std::filesystem::perms::all}) {
   return detail::void_file_request(
       std::move(context),
-      detail::path_operation<io::detail::operation_kind::MKDIRAT>{
+      detail::path_operation<io::detail::OperationKind::MKDIRAT>{
           std::move(filename), {}, static_cast<int>(permissions.bits())});
 }
 
 /**  @brief 使用原生 MKDIRAT 逐级创建目录；通过 STATX 验证已有目录，不修改其权限。 */
-inline task<expected<void>> create_dir_all(
-    io::io_context context,
-    path filename,
-    ::faio::fs::permissions permissions = ::faio::fs::permissions{std::filesystem::perms::all}) {
+inline Task<Expected<void>> create_dir_all(
+    io::IoContext context,
+    Path filename,
+    ::faio::fs::Permissions permissions = ::faio::fs::Permissions{std::filesystem::perms::all}) {
   if (filename.empty())
     co_return std::unexpected{make_error(ENOENT)};
-  path prefix;
+  Path prefix;
   std::size_t depth = 0;
   for (const auto& component : filename) {
     prefix /= component;
@@ -186,13 +176,13 @@ inline task<expected<void>> create_dir_all(
     }
     co_await this_coro::yield_if_needed();
   }
-  co_return expected<void>{};
+  co_return Expected<void>{};
 }
 
 /** @brief 删除一个空目录。 */
-inline auto remove_dir(io::io_context context, path filename) {
+inline auto remove_dir(io::IoContext context, Path filename) {
   return detail::void_file_request(std::move(context),
-                                   detail::path_operation<io::detail::operation_kind::UNLINKAT>{
+                                   detail::path_operation<io::detail::OperationKind::UNLINKAT>{
                                        std::move(filename), {}, 0, AT_REMOVEDIR});
 }
 
@@ -201,65 +191,70 @@ namespace detail {
  *  @brief
  * 相对于 fd 进行深度优先遍历，通过 O_NOFOLLOW 和 AT_SYMLINK_NOFOLLOW 避免进入目录链接的目标。
  */
-struct remove_tree_state {
+class RemoveTreeState {
+ public:
   /** @brief 递归目录遍历中持有单级目录及处理进度的栈帧。 */
-  struct frame {
-    DIR* directory;   /**< 递归遍历时保持打开的原生目录游标。 */
-    int parent;       /**< 父目录保持打开，子目录删除不依赖会变化的完整路径。 */
-    std::string name; /**< 持有目录项名称，避免借用会被下一批枚举覆盖的存储。 */
+  struct frame_t {
+   public:
+    DIR* directory_;   /**< 递归遍历时保持打开的原生目录游标。 */
+    int parent_;       /**< 父目录保持打开，子目录删除不依赖会变化的完整路径。 */
+    std::string name_; /**< 持有目录项名称，避免借用会被下一批枚举覆盖的存储。 */
   };
 
-  io::io_context context; /**< 持有所属 I/O 上下文租约，用于确定资源归属、选择服务并安全排空。 */
-  path root;              /**< 递归文件操作的根路径副本。 */
-  recursive_remove_options options; /**< 当前文件操作的选项副本。 */
-  std::vector<frame> stack;         /**< 递归删除的显式遍历栈，避免递归调用栈随目录深度增长。 */
-  std::size_t state_bytes{};        /**< 当前遍历状态占用的字节数，用于检查内存预算。 */
-  bool initialized{}, done{};       /**< 操作是否已结束，后续推进据此直接返回。 */
+  io::IoContext context_; /**< 持有所属 I/O 上下文租约，用于确定资源归属、选择服务并安全排空。 */
+  Path root_;             /**< 递归文件操作的根路径副本。 */
+  recursive_remove_options_t options_;        /**< 当前文件操作的选项副本。 */
+  io::detail::OperationOwner cleanup_record_; /**< 遍历开始前预留的剩余目录清理节点。 */
+  std::vector<frame_t> stack_;  /**< 递归删除的显式遍历栈，避免递归调用栈随目录深度增长。 */
+  std::size_t state_bytes_{};   /**< 当前遍历状态占用的字节数，用于检查内存预算。 */
+  bool initialized_{}, done_{}; /**< 操作是否已结束，后续推进据此直接返回。 */
 
   /** @brief 保存递归删除的路径、资源预算和 I/O 上下文。 */
-  remove_tree_state(io::io_context owner, path filename, recursive_remove_options limits)
-      : context(std::move(owner)),
-        root(std::move(filename)),
-        options(limits),
-        state_bytes(root.native().size()) {}
+  RemoveTreeState(io::IoContext owner, Path filename, recursive_remove_options_t limits)
+      : context_(std::move(owner)),
+        root_(std::move(filename)),
+        options_(limits),
+        cleanup_record_(io::detail::reserve_cleanup_work(context_)),
+        state_bytes_(root_.native().size()) {}
 
   /** @brief 释放递归删除持有的目录句柄。 */
-  ~remove_tree_state() {
-    if (stack.empty())
+  ~RemoveTreeState() {
+    if (stack_.empty())
       return;
-    context.defer_cleanup([remaining = std::move(stack)] {
-      for (auto it = remaining.rbegin(); it != remaining.rend(); ++it)
-        ::closedir(it->directory);
-    });
+    io::detail::submit_reserved_cleanup(
+        context_, std::move(cleanup_record_), [remaining = std::move(stack_)] {
+          for (auto it = remaining.rbegin(); it != remaining.rend(); ++it)
+            ::closedir(it->directory_);
+        });
   }
 
   /**  @brief 每步开始前检查停止状态，返回本批已删除的条目数；错误进度也以条目数表示。 */
-  expected<std::uint64_t> advance(std::stop_token parent_stop) {
+  Expected<std::uint64_t> advance(std::stop_token parent_stop) {
     std::uint64_t removed = 0;
-    auto failure = [&](int error) -> expected<std::uint64_t> {
-      return std::unexpected{::faio::error{error, static_cast<std::size_t>(removed)}};
+    auto failure = [&](int error) -> Expected<std::uint64_t> {
+      return std::unexpected{::faio::Error{error, static_cast<std::size_t>(removed)}};
     };
-    for (std::size_t step = 0; step < options.batch_size && !done; ++step) {
-      if (parent_stop.stop_requested() || context.stopped())
+    for (std::size_t step = 0; step < options_.batch_size_ && !done_; ++step) {
+      if (parent_stop.stop_requested() || context_.stopped())
         return failure(ECANCELED);
-      if (!initialized) {
-        initialized = true;
+      if (!initialized_) {
+        initialized_ = true;
         struct stat attributes;
-        if (::lstat(root.c_str(), &attributes)) {
+        if (::lstat(root_.c_str(), &attributes)) {
           if (errno == ENOENT) {
-            done = true;
+            done_ = true;
             break;
           }
           return failure(errno);
         }
         if (!S_ISDIR(attributes.st_mode)) {
-          if (::unlink(root.c_str()))
+          if (::unlink(root_.c_str()))
             return failure(errno);
           ++removed;
-          done = true;
+          done_ = true;
           break;
         }
-        const int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int fd = ::open(root_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0)
           return failure(errno);
         auto* directory = ::fdopendir(fd);
@@ -269,39 +264,39 @@ struct remove_tree_state {
           return failure(error);
         }
         try {
-          stack.push_back({directory, -1, {}});
+          stack_.push_back({directory, -1, {}});
         } catch (...) {
           ::closedir(directory);
           throw;
         }
         continue;
       }
-      auto& current = stack.back();
+      auto& current = stack_.back();
       errno = 0;
-      auto* entry = ::readdir(current.directory);
+      auto* entry = ::readdir(current.directory_);
       if (!entry) {
         if (errno)
           return failure(errno);
-        const int parent = current.parent;
-        auto name = std::move(current.name);
-        auto* directory = current.directory;
-        stack.pop_back();
-        state_bytes -= name.size();
+        const int parent = current.parent_;
+        auto name = std::move(current.name_);
+        auto* directory = current.directory_;
+        stack_.pop_back();
+        state_bytes_ -= name.size();
         if (::closedir(directory))
           return failure(errno);
         const int result =
-            parent < 0 ? ::rmdir(root.c_str()) : ::unlinkat(parent, name.c_str(), AT_REMOVEDIR);
+            parent < 0 ? ::rmdir(root_.c_str()) : ::unlinkat(parent, name.c_str(), AT_REMOVEDIR);
         if (result)
           return failure(errno);
         ++removed;
-        if (stack.empty())
-          done = true;
+        if (stack_.empty())
+          done_ = true;
         continue;
       }
       const std::string_view name{entry->d_name};
       if (name == "." || name == "..")
         continue;
-      const int parent = ::dirfd(current.directory);
+      const int parent = ::dirfd(current.directory_);
       struct stat attributes;
       if (::fstatat(parent, entry->d_name, &attributes, AT_SYMLINK_NOFOLLOW))
         return failure(errno);
@@ -311,9 +306,9 @@ struct remove_tree_state {
         ++removed;
         continue;
       }
-      if (stack.size() >= options.max_depth)
+      if (stack_.size() >= options_.max_depth_)
         return failure(ELOOP);
-      if (name.size() > options.max_state_bytes - state_bytes)
+      if (name.size() > options_.max_state_bytes_ - state_bytes_)
         return failure(ENAMETOOLONG);
       std::string owned_name{name};
       const int fd =
@@ -327,12 +322,12 @@ struct remove_tree_state {
         return failure(error);
       }
       try {
-        stack.push_back({directory, parent, std::move(owned_name)});
+        stack_.push_back({directory, parent, std::move(owned_name)});
       } catch (...) {
         ::closedir(directory);
         throw;
       }
-      state_bytes += name.size();
+      state_bytes_ += name.size();
     }
     return removed;
   }
@@ -345,21 +340,22 @@ struct remove_tree_state {
  * @details
  * 删除操作不具有原子性。每步检查取消状态，已开始的短批次排空后才交还请求状态。
  */
-inline task<expected<std::uint64_t>> remove_dir_all(io::io_context context,
-                                                    path filename,
-                                                    recursive_remove_options options = {}) {
-  if (!options.max_depth || !options.batch_size || options.batch_size > 4096
-      || filename.native().size() > options.max_state_bytes)
+inline Task<Expected<std::uint64_t>> remove_dir_all(io::IoContext context,
+                                                    Path filename,
+                                                    recursive_remove_options_t options = {}) {
+  if (!options.max_depth_ || !options.batch_size_ || options.batch_size_ > 4096
+      || filename.native().size() > options.max_state_bytes_)
     co_return std::unexpected{make_error(EINVAL)};
+  detail::CleanupScope cleanup{context};
+  if (!cleanup)
+    co_return std::unexpected{make_error(ECANCELED)};
 #if defined(__linux__)
-  if (io::supports_native(context, io::detail::operation_kind::OPEN)
-      && io::supports_native(context, io::detail::operation_kind::STATX))
-    co_return co_await detail::remove_native_tree(context, std::move(filename), options);
-#endif
-  auto state = std::make_shared<detail::remove_tree_state>(context, std::move(filename), options);
+  co_return co_await detail::remove_native_tree(context, std::move(filename), options);
+#else
+  auto state = std::make_shared<detail::RemoveTreeState>(context, std::move(filename), options);
   auto stop = co_await this_coro::stop_token();
   std::uint64_t total = 0;
-  while (!state->done) {
+  while (!state->done_) {
     auto batch = co_await blocking::call(context, [state, stop] { return state->advance(stop); });
     if (!batch)
       co_return std::unexpected{
@@ -368,11 +364,12 @@ inline task<expected<std::uint64_t>> remove_dir_all(io::io_context context,
     co_await this_coro::yield_if_needed();
   }
   co_return total;
+#endif
 }
 
 /**  @brief 按有界数据块复制，每块交还协作预算；失败时保留已写入的字节数。 */
-inline task<expected<std::uint64_t>> copy(io::io_context context, path source, path destination) {
-  auto input = co_await file::open(context, std::move(source));
+inline Task<Expected<std::uint64_t>> copy(io::IoContext context, Path source, Path destination) {
+  auto input = co_await File::open(context, std::move(source));
   if (!input)
     co_return std::unexpected{input.error()};
   auto source_metadata = co_await input->metadata();
@@ -381,7 +378,7 @@ inline task<expected<std::uint64_t>> copy(io::io_context context, path source, p
   if (!source_metadata->is_file())
     co_return std::unexpected{make_error(EINVAL)};
   auto output =
-      co_await file::open(context, std::move(destination), open_options{}.write().create());
+      co_await File::open(context, std::move(destination), OpenOptions{}.write().create());
   if (!output)
     co_return std::unexpected{output.error()};
   auto destination_metadata = co_await output->metadata();
@@ -408,10 +405,10 @@ inline task<expected<std::uint64_t>> copy(io::io_context context, path source, p
 }
 
 /** @brief 将完整文件读入自有缓冲区，并检查字节上限。 */
-inline task<expected<std::vector<char>>> read(io::io_context context,
-                                              path filename,
+inline Task<Expected<std::vector<char>>> read(io::IoContext context,
+                                              Path filename,
                                               std::size_t max_bytes = 256 * 1024 * 1024) {
-  auto input = co_await file::open(std::move(context), std::move(filename));
+  auto input = co_await File::open(std::move(context), std::move(filename));
   if (!input)
     co_return std::unexpected{input.error()};
   std::vector<char> result;
@@ -424,14 +421,14 @@ inline task<expected<std::vector<char>>> read(io::io_context context,
     if (!tail)
       co_return std::unexpected{tail.error()};
     if (*tail)
-      co_return std::unexpected{::faio::error{EFBIG, *count}};
+      co_return std::unexpected{::faio::Error{EFBIG, *count}};
   }
   co_return result;
 }
 
 /** @brief 读取字节并追加到字符串，按已完成的字节进度传播错误。 */
-inline task<expected<std::string>> read_to_string(io::io_context context,
-                                                  path filename,
+inline Task<Expected<std::string>> read_to_string(io::IoContext context,
+                                                  Path filename,
                                                   std::size_t max_bytes = 256 * 1024 * 1024) {
   auto contents = co_await read(std::move(context), std::move(filename), max_bytes);
   if (!contents)
@@ -440,10 +437,10 @@ inline task<expected<std::string>> read_to_string(io::io_context context,
 }
 
 /** @brief 创建或截断文件后写入全部内容。 */
-inline task<expected<void>> write(io::io_context context,
-                                  path filename,
+inline Task<Expected<void>> write(io::IoContext context,
+                                  Path filename,
                                   std::span<const char> contents) {
-  auto output = co_await file::create(std::move(context), std::move(filename));
+  auto output = co_await File::create(std::move(context), std::move(filename));
   if (!output)
     co_return std::unexpected{output.error()};
   auto written = co_await output->write_all(contents);
@@ -453,131 +450,131 @@ inline task<expected<void>> write(io::io_context context,
 }
 
 /** @brief 创建或截断文件后写入全部内容。 */
-inline task<expected<void>> write(io::io_context context, path filename, io::io_buffer contents) {
+inline Task<Expected<void>> write(io::IoContext context, Path filename, io::IoBuffer contents) {
   co_return co_await write(std::move(context), std::move(filename), contents.bytes());
 }
 
 /** @brief 只在创建请求时读取默认 context；后续操作、路径访问和析构均不依赖执行线程的 TLS。 */
-inline auto metadata(path name) {
-  return metadata(io::io_context::current(), std::move(name));
+inline auto metadata(Path name) {
+  return metadata(io::IoContext::current(), std::move(name));
 }
 
 /** @brief 取得链接自身的元数据，不跟随最终符号链接。 */
-inline auto symlink_metadata(path name) {
-  return symlink_metadata(io::io_context::current(), std::move(name));
+inline auto symlink_metadata(Path name) {
+  return symlink_metadata(io::IoContext::current(), std::move(name));
 }
 
 /** @brief 设置目标文件的权限。 */
-inline auto set_permissions(path name, ::faio::fs::permissions value) {
-  return set_permissions(io::io_context::current(), std::move(name), value);
+inline auto set_permissions(Path name, ::faio::fs::Permissions value) {
+  return set_permissions(io::IoContext::current(), std::move(name), value);
 }
 
 /** @brief 解析符号链接并返回规范化绝对路径。 */
-inline auto canonicalize(path name) {
-  return canonicalize(io::io_context::current(), std::move(name));
+inline auto canonicalize(Path name) {
+  return canonicalize(io::IoContext::current(), std::move(name));
 }
 
 /** @brief 将路径重命名或移动到目标位置。 */
-inline auto rename(path from, path to) {
-  return rename(io::io_context::current(), std::move(from), std::move(to));
+inline auto rename(Path from, Path to) {
+  return rename(io::IoContext::current(), std::move(from), std::move(to));
 }
 
 /** @brief 删除一个文件或符号链接路径。 */
-inline auto remove_file(path name) {
-  return remove_file(io::io_context::current(), std::move(name));
+inline auto remove_file(Path name) {
+  return remove_file(io::IoContext::current(), std::move(name));
 }
 
 /** @brief 为已有文件创建硬链接。 */
-inline auto hard_link(path from, path to) {
-  return hard_link(io::io_context::current(), std::move(from), std::move(to));
+inline auto hard_link(Path from, Path to) {
+  return hard_link(io::IoContext::current(), std::move(from), std::move(to));
 }
 
 /** @brief 创建指向指定目标的符号链接。 */
-inline auto symlink(path from, path to) {
-  return symlink(io::io_context::current(), std::move(from), std::move(to));
+inline auto symlink(Path from, Path to) {
+  return symlink(io::IoContext::current(), std::move(from), std::move(to));
 }
 
 /** @brief 创建单个目录。 */
-inline auto create_dir(path name,
-                       ::faio::fs::permissions value = ::faio::fs::permissions{
+inline auto create_dir(Path name,
+                       ::faio::fs::Permissions value = ::faio::fs::Permissions{
                            std::filesystem::perms::all}) {
-  return create_dir(io::io_context::current(), std::move(name), value);
+  return create_dir(io::IoContext::current(), std::move(name), value);
 }
 
 /** @brief 创建路径中缺少的各级目录。 */
-inline auto create_dir_all(path name) {
-  return create_dir_all(io::io_context::current(), std::move(name));
+inline auto create_dir_all(Path name) {
+  return create_dir_all(io::IoContext::current(), std::move(name));
 }
 
 /** @brief 删除一个空目录。 */
-inline auto remove_dir(path name) {
-  return remove_dir(io::io_context::current(), std::move(name));
+inline auto remove_dir(Path name) {
+  return remove_dir(io::IoContext::current(), std::move(name));
 }
 
 /** @brief 递归删除目录树，遵循删除选项及链接边界。 */
-inline auto remove_dir_all(path name, recursive_remove_options options = {}) {
-  return remove_dir_all(io::io_context::current(), std::move(name), options);
+inline auto remove_dir_all(Path name, recursive_remove_options_t options = {}) {
+  return remove_dir_all(io::IoContext::current(), std::move(name), options);
 }
 
 /** @brief 复制文件内容并返回复制的字节数。 */
-inline auto copy(path from, path to) {
-  return copy(io::io_context::current(), std::move(from), std::move(to));
+inline auto copy(Path from, Path to) {
+  return copy(io::IoContext::current(), std::move(from), std::move(to));
 }
 
 /** @brief 将完整文件读入自有缓冲区，并检查字节上限。 */
-inline auto read(path name, std::size_t limit = 256 * 1024 * 1024) {
-  return read(io::io_context::current(), std::move(name), limit);
+inline auto read(Path name, std::size_t limit = 256 * 1024 * 1024) {
+  return read(io::IoContext::current(), std::move(name), limit);
 }
 
 /** @brief 读取字节并追加到字符串，按已完成的字节进度传播错误。 */
-inline auto read_to_string(path name, std::size_t limit = 256 * 1024 * 1024) {
-  return read_to_string(io::io_context::current(), std::move(name), limit);
+inline auto read_to_string(Path name, std::size_t limit = 256 * 1024 * 1024) {
+  return read_to_string(io::IoContext::current(), std::move(name), limit);
 }
 
 /** @brief 创建或截断文件后写入全部内容。 */
-inline auto write(path name, std::span<const char> contents) {
-  return write(io::io_context::current(), std::move(name), contents);
+inline auto write(Path name, std::span<const char> contents) {
+  return write(io::IoContext::current(), std::move(name), contents);
 }
 
 /** @brief 创建或截断文件后写入全部内容。 */
-inline auto write(path name, io::io_buffer contents) {
-  return write(io::io_context::current(), std::move(name), std::move(contents));
+inline auto write(Path name, io::IoBuffer contents) {
+  return write(io::IoContext::current(), std::move(name), std::move(contents));
 }
 
 /** @brief 创建或截断文件后写入全部内容。 */
-inline auto write(path name, std::string_view contents) {
-  return write(io::io_context::current(),
+inline auto write(Path name, std::string_view contents) {
+  return write(io::IoContext::current(),
                std::move(name),
                std::span<const char>{contents.data(), contents.size()});
 }
 
 /**  @brief 可复用的目录创建配置，权限只影响本次新建目录。 */
-class dir_builder {
+class DirBuilder {
  public:
   /** @brief 设置目录构建器是否递归创建父目录。 */
-  dir_builder& recursive(bool enabled = true) noexcept {
+  DirBuilder& recursive(bool enabled = true) noexcept {
     recursive_ = enabled;
     return *this;
   }
 
   /** @brief 设置新目录的权限选项。 */
-  dir_builder& permissions(::faio::fs::permissions value) noexcept {
+  DirBuilder& permissions(::faio::fs::Permissions value) noexcept {
     permissions_ = value;
     return *this;
   }
 
   /** @brief 按构建器选项创建目录。 */
-  auto create(io::io_context context, path name) const {
+  auto create(io::IoContext context, Path name) const {
     return recursive_ ? create_dir_all(std::move(context), std::move(name), permissions_)
                       : create_dir(std::move(context), std::move(name), permissions_);
   }
 
   /** @brief 按构建器选项创建目录。 */
-  auto create(path name) const { return create(io::io_context::current(), std::move(name)); }
+  auto create(Path name) const { return create(io::IoContext::current(), std::move(name)); }
 
  private:
   bool recursive_{}; /**< 是否递归处理目标目录及其子目录。 */
-  ::faio::fs::permissions permissions_{
+  ::faio::fs::Permissions permissions_{
       std::filesystem::perms::all}; /**< 创建文件或目录时使用的权限配置。 */
 };
 }  // namespace faio::fs

@@ -8,10 +8,10 @@ export module faio.runtime;
 export import faio.io;
 
 export namespace faio {
-using ::faio::anchored_runtime;
-using ::faio::basic_runtime_anchor;
+using ::faio::AnchoredRuntime;
+using ::faio::BasicRuntimeAnchor;
 using ::faio::block_on;
-using ::faio::config_builder;
+using ::faio::ConfigBuilder;
 using ::faio::on;
 using ::faio::spawn;
 using ::faio::spawn_blocking;
@@ -19,21 +19,21 @@ using ::faio::spawn_detached;
 }  // namespace faio
 
 export namespace faio::runtime {
-using ::faio::runtime::basic_runtime;
-using ::faio::runtime::blocking_pool_policy;
-using ::faio::runtime::config;
+using ::faio::runtime::BasicRuntime;
+using ::faio::runtime::BlockingPoolPolicy;
+using ::faio::runtime::Config;
 using ::faio::runtime::configure;
-using ::faio::runtime::current_thread_runtime;
-using ::faio::runtime::mode;
-using ::faio::runtime::multi_thread_runtime;
+using ::faio::runtime::CurrentThreadRuntime;
+using ::faio::runtime::Mode;
+using ::faio::runtime::MultiThreadRuntime;
 using ::faio::runtime::shutdown;
 #if defined(__linux__)
-using ::faio::runtime::io_backend;
+using ::faio::runtime::IoBackend;
 #endif
 }  // namespace faio::runtime
 
 export namespace faio::experimental {
-using ::faio::experimental::anchored_runtime;
-using ::faio::experimental::basic_runtime_anchor;
+using ::faio::experimental::AnchoredRuntime;
+using ::faio::experimental::BasicRuntimeAnchor;
 using ::faio::experimental::on;
 }  // namespace faio::experimental

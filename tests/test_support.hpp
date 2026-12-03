@@ -15,10 +15,9 @@
 
 namespace faio_test {
 /** @brief 独占一个临时目录，离开作用域时删除；Unix socket 可指定较短的根路径。 */
-class temporary_directory {
+class TemporaryDirectory {
  public:
-  explicit temporary_directory(
-      std::filesystem::path root = std::filesystem::temp_directory_path()) {
+  explicit TemporaryDirectory(std::filesystem::path root = std::filesystem::temp_directory_path()) {
     static std::atomic<unsigned> sequence{};
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     for (unsigned attempt = 0; attempt != 16; ++attempt) {
@@ -31,12 +30,12 @@ class temporary_directory {
     throw std::runtime_error("cannot create test directory");
   }
 
-  temporary_directory(const temporary_directory&) = delete;
-  temporary_directory& operator=(const temporary_directory&) = delete;
-  temporary_directory(temporary_directory&&) = delete;
-  temporary_directory& operator=(temporary_directory&&) = delete;
+  TemporaryDirectory(const TemporaryDirectory&) = delete;
+  TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
+  TemporaryDirectory(TemporaryDirectory&&) = delete;
+  TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
 
-  ~temporary_directory() {
+  ~TemporaryDirectory() {
     std::error_code ignored;
     std::filesystem::remove_all(path_, ignored);
   }

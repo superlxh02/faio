@@ -19,16 +19,16 @@
 
 namespace {
 /** @brief TCP 基准的监听地址与回显模式配置。 */
-struct tcp_benchmark_config {
-  std::string host = "0.0.0.0";
-  uint16_t port = 18081;
-  bool echo = false;
-  bool inline_echo_write = false;
+struct tcp_benchmark_config_t {
+  std::string host_ = "0.0.0.0";
+  uint16_t port_ = 18081;
+  bool echo_ = false;
+  bool inline_echo_write_ = false;
 };
 
 /** @brief 处理基准连接的字节回显或 HTTP 持久响应。 */
-auto handle_connection(faio::net::tcp_stream stream, bool echo, bool inline_echo_write)
-    -> faio::task<void> {
+auto handle_connection(faio::net::TcpStream stream, bool echo, bool inline_echo_write)
+    -> faio::Task<void> {
   (void)stream.set_nodelay(true);
   std::array<char, 65536> buf{};
   std::string request_buffer;
@@ -95,26 +95,26 @@ auto handle_connection(faio::net::tcp_stream stream, bool echo, bool inline_echo
 }
 
 /** @brief 绑定基准端口并提交各连接处理任务。 */
-auto run_server(const tcp_benchmark_config& config) -> faio::task<int> {
-  const auto capabilities = faio::io::io_context::current().domain()->capabilities();
+auto run_server(const tcp_benchmark_config_t& config) -> faio::Task<int> {
+  const auto capabilities = faio::io::IoContext::current().capabilities();
   faio::log::logger().info("faio tcp benchmark IO backend: {} (native files={})",
-                            capabilities.backend,
-                            capabilities.native_filesystem);
+                           capabilities.backend_,
+                           capabilities.native_filesystem_);
   faio::log::logger().flush();
-  auto addr_res = faio::net::endpoint::parse(config.host, config.port);
+  auto addr_res = faio::net::Endpoint::parse(config.host_, config.port_);
   if (!addr_res) {
     faio::log::logger().error("parse address failed: {}", addr_res.error().message());
     co_return 1;
   }
 
-  auto listener_res = faio::net::tcp_listener::bind(addr_res.value());
+  auto listener_res = faio::net::TcpListener::bind(addr_res.value());
   if (!listener_res) {
     faio::log::logger().error("bind failed: {}", listener_res.error().message());
     co_return 1;
   }
 
   auto listener = std::move(listener_res.value());
-  faio::log::logger().info("faio tcp benchmark listening on {}:{}", config.host, config.port);
+  faio::log::logger().info("faio tcp benchmark listening on {}:{}", config.host_, config.port_);
 
   while (true) {
     auto accept_res = co_await listener.accept();
@@ -122,30 +122,30 @@ auto run_server(const tcp_benchmark_config& config) -> faio::task<int> {
       faio::log::logger().error("accept failed: {}", accept_res.error().message());
       co_return 1;
     }
-    auto [stream, _peer] = std::move(accept_res.value());
+    auto [stream, peer] = std::move(accept_res.value());
     faio::spawn_detached(
-        handle_connection(std::move(stream), config.echo, config.inline_echo_write));
+        handle_connection(std::move(stream), config.echo_, config.inline_echo_write_));
   }
 }
 }  // namespace
 
 /** @brief 解析参数并启动 faio TCP 回显或 HTTP 基准服务。 */
 int main(int argc, char** argv) {
-  faio::log::logger().set_level(faio::log::level::info);
+  faio::log::logger().set_level(faio::log::Level::INFO);
 
-  tcp_benchmark_config config;
+  tcp_benchmark_config_t config;
   if (argc > 1) {
-    config.host = argv[1];
+    config.host_ = argv[1];
   }
   if (argc > 2) {
-    config.port = static_cast<uint16_t>(std::strtoul(argv[2], nullptr, 10));
+    config.port_ = static_cast<uint16_t>(std::strtoul(argv[2], nullptr, 10));
   }
-  config.echo =
+  config.echo_ =
       argc > 4
       && (std::string_view(argv[4]) == "echo" || std::string_view(argv[4]) == "echo_inline");
-  config.inline_echo_write = argc > 4 && std::string_view(argv[4]) == "echo_inline";
+  config.inline_echo_write_ = argc > 4 && std::string_view(argv[4]) == "echo_inline";
   const auto workers = argc > 3 ? std::strtoul(argv[3], nullptr, 10) : 4;
-  auto builder = faio::config_builder{}.set_num_workers(workers);
+  auto builder = faio::ConfigBuilder{}.set_num_workers(workers);
   if (const auto* value = std::getenv("FAIO_BENCH_IO_INTERVAL"))
     builder.set_io_interval(static_cast<uint32_t>(std::stoul(value)));
   if (const auto* value = std::getenv("FAIO_BENCH_IDLE_SPIN_COUNT"))
@@ -162,9 +162,9 @@ int main(int argc, char** argv) {
     const std::string_view selected{argv[backend_arg]};
 #if defined(__linux__)
     if (selected == "--io-backend=epoll")
-      builder.set_io_backend(faio::runtime::io_backend::IO_EPOLL);
+      builder.set_io_backend(faio::runtime::IoBackend::IO_EPOLL);
     else if (selected == "--io-backend=uring")
-      builder.set_io_backend(faio::runtime::io_backend::IO_URING);
+      builder.set_io_backend(faio::runtime::IoBackend::IO_URING);
     else
       throw std::invalid_argument("expected --io-backend=epoll|uring");
 #elif defined(_WIN32)
@@ -178,11 +178,11 @@ int main(int argc, char** argv) {
   if (current_thread) {
     if (workers != 1)
       throw std::invalid_argument("--current-thread requires workers=1");
-    builder.set_mode(faio::runtime::mode::CURRENT_THREAD);
+    builder.set_mode(faio::runtime::Mode::CURRENT_THREAD);
   }
   auto runtime_config = builder.build();
   if (const auto* value = std::getenv("FAIO_BENCH_MAX_IO_DELAY_US"))
-    runtime_config._max_io_delay = std::chrono::microseconds(std::stoll(value));
+    runtime_config.max_io_delay_ = std::chrono::microseconds(std::stoll(value));
   faio::runtime::configure(runtime_config);
   if (current_thread)
     faio::log::logger().info("faio tcp benchmark runtime: current_thread");

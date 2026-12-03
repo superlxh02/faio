@@ -21,35 +21,35 @@
 namespace faio::stdio::detail {
 /** @brief 只借用当前格式化调用中的参数，不跨协程挂起点保存。 */
 template <class T>
-struct diagnostic_arg {
-  const T* value;
+struct diagnostic_arg_t {
+  const T* value_;
 };
 
 /** @brief 保留仅接收可变引用的原生 formatter，不依赖标准库 handle 的 const 策略。 */
 template <class T>
-struct native_ref_arg {
-  T* value;
+struct native_ref_arg_t {
+  T* value_;
 };
 
 template <class T>
-struct optional_traits : std::false_type {};
+struct optional_traits_t : std::false_type {};
 
 template <class T>
-struct optional_traits<std::optional<T>> : std::true_type {};
+struct optional_traits_t<std::optional<T>> : std::true_type {};
 
 template <class T>
-struct expected_traits : std::false_type {};
+struct expected_traits_t : std::false_type {};
 
 template <class T, class E>
-struct expected_traits<std::expected<T, E>> : std::true_type {
+struct expected_traits_t<std::expected<T, E>> : std::true_type {
   using value_type = T;
 };
 
 template <class T>
-struct variant_traits : std::false_type {};
+struct variant_traits_t : std::false_type {};
 
 template <class... T>
-struct variant_traits<std::variant<T...>> : std::true_type {};
+struct variant_traits_t<std::variant<T...>> : std::true_type {};
 
 namespace tuple_access {
 using std::get;
@@ -129,7 +129,7 @@ void append_diagnostic(std::string& output, const T& value) {
   using type = std::remove_cvref_t<T>;
   if constexpr (std::formattable<decltype(value), char>) {
     std::format_to(std::back_inserter(output), "{}", value);
-  } else if constexpr (optional_traits<type>::value) {
+  } else if constexpr (optional_traits_t<type>::value) {
     if (!value) {
       output += "none";
     } else {
@@ -137,17 +137,17 @@ void append_diagnostic(std::string& output, const T& value) {
       faio::stdio::detail::append_diagnostic(output, *value);
       output += ')';
     }
-  } else if constexpr (expected_traits<type>::value) {
+  } else if constexpr (expected_traits_t<type>::value) {
     if (value) {
       output += "ok(";
-      if constexpr (!std::is_void_v<typename expected_traits<type>::value_type>)
+      if constexpr (!std::is_void_v<typename expected_traits_t<type>::value_type>)
         faio::stdio::detail::append_diagnostic(output, *value);
     } else {
       output += "err(";
       faio::stdio::detail::append_diagnostic(output, value.error());
     }
     output += ')';
-  } else if constexpr (variant_traits<type>::value) {
+  } else if constexpr (variant_traits_t<type>::value) {
     if (value.valueless_by_exception()) {
       output += "variant(valueless)";
     } else {
@@ -209,43 +209,43 @@ inline constexpr bool mutable_native_format_arg =
     native_format_arg<T> && !std::formattable<const std::remove_reference_t<T>, char>;
 
 template <class T>
-using format_arg_type = std::conditional_t<
+using FormatArgType = std::conditional_t<
     mutable_native_format_arg<T>,
-    native_ref_arg<std::remove_reference_t<T>>,
-    std::conditional_t<native_format_arg<T>, T, diagnostic_arg<std::remove_reference_t<T>>>>;
+    native_ref_arg_t<std::remove_reference_t<T>>,
+    std::conditional_t<native_format_arg<T>, T, diagnostic_arg_t<std::remove_reference_t<T>>>>;
 
 template <class T>
 decltype(auto) adapt_format_arg(T&& value) noexcept {
   if constexpr (mutable_native_format_arg<T>)
-    return native_ref_arg<std::remove_reference_t<T>>{std::addressof(value)};
+    return native_ref_arg_t<std::remove_reference_t<T>>{std::addressof(value)};
   else if constexpr (native_format_arg<T>)
     return std::forward<T>(value);
   else
-    return diagnostic_arg<std::remove_reference_t<T>>{std::addressof(value)};
+    return diagnostic_arg_t<std::remove_reference_t<T>>{std::addressof(value)};
 }
 }  // namespace faio::stdio::detail
 
 namespace std {
 /** @brief 格式说明沿用原 formatter，透过指针保留实参的可变引用。 */
 template <class T>
-struct formatter<faio::stdio::detail::native_ref_arg<T>, char> {
-  formatter<remove_cvref_t<T>, char> native;
+struct formatter<faio::stdio::detail::native_ref_arg_t<T>, char> {
+  formatter<remove_cvref_t<T>, char> native_;
 
-  constexpr auto parse(format_parse_context& context) { return native.parse(context); }
+  constexpr auto parse(format_parse_context& context) { return native_.parse(context); }
 
   template <class Context>
-  auto format(const faio::stdio::detail::native_ref_arg<T>& argument, Context& context) const {
-    return native.format(*argument.value, context);
+  auto format(const faio::stdio::detail::native_ref_arg_t<T>& argument, Context& context) const {
+    return native_.format(*argument.value_, context);
   }
 };
 
 /** @brief 只为 faio 自有适配类型提供 formatter，不特化标准 expected/optional。 */
 template <class T>
-struct formatter<faio::stdio::detail::diagnostic_arg<T>, char> : formatter<string_view, char> {
+struct formatter<faio::stdio::detail::diagnostic_arg_t<T>, char> : formatter<string_view, char> {
   template <class Context>
-  auto format(const faio::stdio::detail::diagnostic_arg<T>& argument, Context& context) const {
+  auto format(const faio::stdio::detail::diagnostic_arg_t<T>& argument, Context& context) const {
     string text;
-    faio::stdio::detail::append_diagnostic(text, *argument.value);
+    faio::stdio::detail::append_diagnostic(text, *argument.value_);
     return formatter<string_view, char>::format(text, context);
   }
 };
@@ -254,11 +254,11 @@ struct formatter<faio::stdio::detail::diagnostic_arg<T>, char> : formatter<strin
 namespace faio::stdio {
 /** @brief 与 print 共用的编译期格式串，非原生类型使用文本摘要格式说明符。 */
 template <class... Args>
-using format_string = std::format_string<detail::format_arg_type<Args>...>;
+using FormatString = std::format_string<detail::FormatArgType<Args>...>;
 
 /** @brief 同步格式化并拥有结果；不消费 expected/optional，也不等待任务或资源。 */
 template <class... Args>
-[[nodiscard]] std::string format(format_string<Args...> text, Args&&... args) {
+[[nodiscard]] std::string format(FormatString<Args...> text, Args&&... args) {
   return std::format(text, detail::adapt_format_arg(std::forward<Args>(args))...);
 }
 }  // namespace faio::stdio

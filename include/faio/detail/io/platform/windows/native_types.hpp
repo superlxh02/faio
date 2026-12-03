@@ -107,6 +107,6 @@ inline auto faio_cmsg_nxthdr(const msghdr* message, const cmsghdr* header) noexc
 
 namespace faio::io::detail {
 /**  @brief Windows 原生描述符保留 SOCKET/HANDLE 的完整指针宽度。 */
-using native_descriptor = std::intptr_t;
+using NativeDescriptor = std::intptr_t;
 }  // namespace faio::io::detail
 #endif

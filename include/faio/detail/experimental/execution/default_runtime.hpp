@@ -20,7 +20,7 @@ namespace faio::experimental {
  * @throws std::logic_error 调用线程没有绑定 faio 执行上下文。
  */
 template <class T>
-auto as_sender(faio::task<T> child) {
+auto as_sender(faio::Task<T> child) {
   return this_runtime().as_sender(std::move(child));
 }
 
@@ -31,9 +31,9 @@ auto as_sender(faio::task<T> child) {
  * @return 一次性等待句柄。成功时交付值元组，停止时交付空结果，失败时抛出异常。
  * @throws std::logic_error 调用线程没有绑定 faio 执行上下文。
  */
-template <class sender_type>
-auto spawn_sender(sender_type&& sender) {
-  return this_runtime().spawn_sender(std::forward<sender_type>(sender));
+template <class Sender>
+auto spawn_sender(Sender&& sender) {
+  return this_runtime().spawn_sender(std::forward<Sender>(sender));
 }
 
 /** @brief 服务共享访问覆盖整个回调；借用的调度器和操作须在回调内结束，关闭则在访问结束后执行。 */
@@ -42,7 +42,7 @@ decltype(auto) with_default_runtime(Function&& function) {
   if (faio::detail::on_runtime_worker())
     throw std::logic_error("faio experimental: use this_runtime on a runtime worker");
   return faio::runtime::detail::with_default_runtime([&](auto& context) -> decltype(auto) {
-    return std::invoke(std::forward<Function>(function), runtime_ref{context});
+    return std::invoke(std::forward<Function>(function), RuntimeRef{context});
   });
 }
 }  // namespace faio::experimental

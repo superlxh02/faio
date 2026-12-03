@@ -5,9 +5,6 @@
 #pragma once
 #if defined(__APPLE__) || defined(__FreeBSD__)
 #include "faio/detail/io/protocol/reactor.hpp"
-#if defined(FAIO_REACTOR_CONTROL_TESTS) && FAIO_REACTOR_CONTROL_TESTS
-#include "faio/detail/io/testing/reactor_control_policy.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -22,7 +19,7 @@
 
 namespace faio::io::detail {
 /** @brief kqueue 的独立读/写过滤器；EV_CLEAR 配合先尝试 syscall 的协议使用。 */
-class kqueue_reactor {
+class KqueueReactor {
  public:
   static constexpr const char* backend_name = "kqueue"; /**< 后端名称常量，用于能力报告与诊断。 */
 
@@ -30,7 +27,7 @@ class kqueue_reactor {
    *  @brief 建立自行管理的内核队列与独立控制通道，失败时回收已成功构造的句柄。
    * @throws std::system_error 创建队列、设置继承标志或注册控制事件失败。
    */
-  kqueue_reactor() {
+  KqueueReactor() {
     poll_fd_ = ::kqueue();
     if (poll_fd_ < 0)
       throw std::system_error(errno, std::generic_category(), "kqueue");
@@ -49,13 +46,13 @@ class kqueue_reactor {
   }
 
   /** @brief 禁止复制构造 BSD kqueue 就绪反应器。 */
-  kqueue_reactor(const kqueue_reactor&) = delete;
+  KqueueReactor(const KqueueReactor&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  kqueue_reactor& operator=(const kqueue_reactor&) = delete;
+  KqueueReactor& operator=(const KqueueReactor&) = delete;
 
   /** @brief 域停止 driver 后一次关闭队列；不重试 fd 可能已经释放的 close。 */
-  ~kqueue_reactor() { ::close(poll_fd_); }
+  ~KqueueReactor() { ::close(poll_fd_); }
 
   /**
    * @brief 一次提交两个过滤器并逐一检查 EV_RECEIPT，避免半注册资源。
@@ -118,9 +115,9 @@ class kqueue_reactor {
    * @param timeout nullopt 无限等待、零非阻塞，单位毫秒。
    * @return 事件数或负 errno；EINTR 交宿主重新计算绝对截止时间。
    */
-  int poll(std::span<readiness_event> output, std::optional<int> timeout) noexcept {
+  int poll(std::span<readiness_event_t> output, std::optional<int> timeout) noexcept {
     return poll_into(output, timeout, [](std::uint64_t key, std::uint32_t flags) noexcept {
-      return readiness_event{key, flags};
+      return readiness_event_t{key, flags};
     });
   }
 
@@ -131,9 +128,6 @@ class kqueue_reactor {
     if (output.empty())
       return 0;
     const bool noticed = wake_pending_.exchange(false, std::memory_order_seq_cst);
-#if defined(FAIO_REACTOR_CONTROL_TESTS) && FAIO_REACTOR_CONTROL_TESTS
-    control_test_step(reactor_control_test_point::POLL_AFTER_CONSUME);
-#endif
     if (noticed)
       timeout = 0;
     std::array<struct kevent, 256> events;
@@ -180,9 +174,6 @@ class kqueue_reactor {
   void wake() noexcept {
     if (wake_pending_.exchange(true, std::memory_order_seq_cst))
       return;
-#if defined(FAIO_REACTOR_CONTROL_TESTS) && FAIO_REACTOR_CONTROL_TESTS
-    control_test_step(reactor_control_test_point::WAKE_BEFORE_SYSCALL);
-#endif
     struct kevent change{};
     EV_SET(&change, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, nullptr);
     int result;
@@ -192,17 +183,6 @@ class kqueue_reactor {
   }
 
  private:
-#if defined(FAIO_REACTOR_CONTROL_TESTS) && FAIO_REACTOR_CONTROL_TESTS
-  friend struct reactor_control_test_access;
-
-  /** @brief 在测试构建启用的确定性竞态位置调用测试钩子。 */
-  void control_test_step(reactor_control_test_point point) const noexcept {
-    control_test_.step(point);
-  }
-
-  basic_control_policy_ref<reactor_control_policy> control_test_;
-
-#endif
   std::atomic<bool> wake_pending_{false}; /**< 仅由下次非空 poll 消费，独立于内核事件排空。 */
   int poll_fd_{-1};                       /**< 拥有内核队列；生命周期覆盖全部 driver 调用。 */
 };

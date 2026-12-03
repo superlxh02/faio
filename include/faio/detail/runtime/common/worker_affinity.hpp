@@ -95,10 +95,10 @@ inline void validate_worker_affinity(std::span<const int> cpus, std::size_t work
  * @details current_thread 驱动器应在独占 drive 锁内创建守卫，使其覆盖执行和清理过程。
  * 恢复失败或掩码与原值不一致时，输出最少必要的诊断后终止，避免在线程状态未还原时继续执行。
  */
-class worker_affinity_scope {
+class WorkerAffinityScope {
  public:
   /** @brief 构造工作线程 CPU 亲和性作用域。 */
-  explicit worker_affinity_scope(std::span<const int> cpus, std::size_t worker = 0) {
+  explicit WorkerAffinityScope(std::span<const int> cpus, std::size_t worker = 0) {
     if (cpus.empty())
       return;
     if (worker >= cpus.size())
@@ -147,12 +147,12 @@ class worker_affinity_scope {
   }
 
   /** @brief 禁止复制构造工作线程 CPU 亲和性作用域。 */
-  worker_affinity_scope(const worker_affinity_scope&) = delete;
+  WorkerAffinityScope(const WorkerAffinityScope&) = delete;
   /** @brief 禁止复制赋值。 */
-  worker_affinity_scope& operator=(const worker_affinity_scope&) = delete;
+  WorkerAffinityScope& operator=(const WorkerAffinityScope&) = delete;
 
   /** @brief 退出作用域时恢复原 CPU 亲和性设置。 */
-  ~worker_affinity_scope() noexcept {
+  ~WorkerAffinityScope() noexcept {
 #if defined(__linux__)
     restore();
 #if defined(FAIO_TEST_WORKER_AFFINITY)

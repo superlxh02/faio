@@ -14,49 +14,45 @@ namespace faio::io::detail {
  *  @brief RecvFrom 请求；参数保存在地址稳定的 operation_state 中，
  * 挂起前不执行内核操作。
  */
-class recv_from_awaiter : public io_registrant_awaiter<recv_from_awaiter> {
-  using base_type =
-      io_registrant_awaiter<recv_from_awaiter>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
+class RecvFromAwaiter
+    : public IoRegistrantAwaiter<RecvFromAwaiter, TypedRequest<OperationKind::RECVFROM>> {
+  using BaseType = IoRegistrantAwaiter<
+      RecvFromAwaiter,
+      TypedRequest<OperationKind::RECVFROM>>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
 
  public:
   /** @brief 构造数据报接收等待器。 */
-  recv_from_awaiter(native_descriptor fd,
-                    void* buffer,
-                    std::size_t length,
-                    int flags,
-                    sockaddr* address,
-                    socklen_t* address_length)
-      : base_type{[&] {
-          io_request r;
-          r.kind = operation_kind::RECVFROM;
-          r.fd = fd;
-          r.buffer = buffer;
-          r.length = length;
-          r.flags = flags;
-          r.output_address = address;
-          r.output_address_length = address_length;
+  RecvFromAwaiter(NativeDescriptor fd,
+                  void* buffer,
+                  std::size_t length,
+                  int flags,
+                  sockaddr* address,
+                  socklen_t* address_length)
+      : BaseType{[&] {
+          TypedRequest<OperationKind::RECVFROM> r;
+          r.fd_ = fd;
+          r.buffer_ = buffer;
+          r.length_ = length;
+          r.flags_ = flags;
+          r.output_address_ = address;
+          r.output_address_length_ = address_length;
           return r;
         }()} {}
 
   /** @brief 构造数据报接收等待器。 */
-  recv_from_awaiter(resource_ptr resource,
-                    void* buffer,
-                    std::size_t length,
-                    int flags,
-                    sockaddr* address,
-                    socklen_t* address_length)
-      : recv_from_awaiter{
+  RecvFromAwaiter(ResourcePtr resource,
+                  void* buffer,
+                  std::size_t length,
+                  int flags,
+                  sockaddr* address,
+                  socklen_t* address_length)
+      : RecvFromAwaiter{
             resource ? resource->fd() : -1, buffer, length, flags, address, address_length} {
-    this->request_.resource = std::move(resource);
+    this->operation_.resource_ = std::move(resource);
   }
 
   /** @brief 取得异步操作结果。 */
-  auto await_resume() const noexcept -> expected<std::size_t> {
-    if (this->_user_data.result < 0)
-      return std::unexpected{decode_io_error(static_cast<int>(-this->_user_data.result),
-                                             this->_user_data.transferred)};
-    return static_cast<std::size_t>(this->_user_data.result);
-  }
+  auto await_resume() const noexcept -> Expected<std::size_t> { return this->completion_result(); }
 };
 }  // namespace faio::io::detail
 
@@ -69,6 +65,6 @@ inline auto recvfrom(F fd,
                      int flags,
                      sockaddr* address,
                      socklen_t* address_length) {
-  return detail::recv_from_awaiter{std::move(fd), buffer, length, flags, address, address_length};
+  return detail::RecvFromAwaiter{std::move(fd), buffer, length, flags, address, address_length};
 }
 }  // namespace faio::io

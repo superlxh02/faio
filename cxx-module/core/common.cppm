@@ -6,10 +6,10 @@ module;
 export module faio.common;
 
 export namespace faio {
-using ::faio::error;
-using ::faio::error_context;
-using ::faio::error_domain;
-using ::faio::expected;
+using ::faio::Error;
+using ::faio::error_context_t;
+using ::faio::ErrorDomain;
+using ::faio::Expected;
 using ::faio::make_error;
 using ::faio::match;
 using ::faio::ok;
@@ -21,5 +21,5 @@ using ::faio::when;
 using ::faio::otherwise;
 using ::faio::type_case;
 using ::faio::index_case;
-using ::faio::operation_cancelled;
+using ::faio::OperationCancelled;
 }  // namespace faio

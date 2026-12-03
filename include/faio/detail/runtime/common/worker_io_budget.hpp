@@ -16,15 +16,15 @@ namespace faio::runtime::detail {
  *          回调均为静态模板调用，不拥有后端或计时器，
  *          不增加函数指针、分配、业务计数或线程。字段仅由所属 worker 访问。
  */
-class worker_io_budget {
+class WorkerIoBudget {
  public:
-  using clock_type =
+  using ClockType =
       std::chrono::steady_clock; /**< 预算计时使用的单调时钟类型，不受系统时间校准影响。 */
-  using time_point = clock_type::time_point; /**< 单调时钟的绝对时间点类型。 */
-  using duration = clock_type::duration;     /**< 单调时钟的时间跨度类型。 */
+  using TimePoint = ClockType::time_point; /**< 单调时钟的绝对时间点类型。 */
+  using Duration = ClockType::duration;    /**< 单调时钟的时间跨度类型。 */
 
   /** @brief 初始锚点由构造 worker 的调用方提供，不在空轮询中读取时钟。 */
-  explicit worker_io_budget(time_point initial) noexcept : last_drive_(initial) {}
+  explicit WorkerIoBudget(TimePoint initial) noexcept : last_drive_(initial) {}
 
   /**  @brief 空闲时仍实际驱动域，但不读取时钟，也不前移最近一次计时驱动的时间基准。 */
   template <class Drive>
@@ -46,7 +46,7 @@ class worker_io_budget {
    *          耗时较长的 drive 仍计入下一次恢复时的预算，不会因改用结束时刻而被忽略。
    */
   template <class Clock, class Drive>
-  bool refresh_before_execute(duration maximum_delay, Clock&& clock, Drive&& drive) {
+  bool refresh_before_execute(Duration maximum_delay, Clock&& clock, Drive&& drive) {
     const auto now = std::forward<Clock>(clock)();
     if (now - last_drive_ < maximum_delay)
       return false;
@@ -56,7 +56,7 @@ class worker_io_budget {
   }
 
  private:
-  time_point last_drive_; /**< 最近一次带锚点驱动开始的保守时间。 */
+  TimePoint last_drive_; /**< 最近一次带锚点驱动开始的保守时间。 */
 };
 }  // namespace faio::runtime::detail
 

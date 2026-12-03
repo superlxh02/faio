@@ -14,15 +14,15 @@
 
 namespace faio::experimental::detail {
 /** @brief 当前后端的 exec::task 要求令牌公开 callback_type；所有权与取消状态仍由标准停止状态保存。 */
-class root_stop_token {
+class RootStopToken {
  public:
   template <class Callback>
   using callback_type = std::stop_callback<Callback>;
   /** @brief 构造不关联停止状态的令牌。 */
-  root_stop_token() noexcept = default;
+  RootStopToken() noexcept = default;
 
   /** @brief 共享标准停止令牌的状态。 */
-  explicit root_stop_token(std::stop_token token) noexcept : token_(std::move(token)) {}
+  explicit RootStopToken(std::stop_token token) noexcept : token_(std::move(token)) {}
 
   /** @brief 检查根任务是否收到停止请求。 */
   bool stop_requested() const noexcept { return token_.stop_requested(); }
@@ -34,12 +34,12 @@ class root_stop_token {
   operator std::stop_token() const noexcept { return token_; }
 
   /** @brief 比较两个令牌是否关联同一停止状态。 */
-  bool operator==(const root_stop_token&) const noexcept = default;
+  bool operator==(const RootStopToken&) const noexcept = default;
 
  private:
   std::stop_token token_; /**< 保存停止令牌，在异步执行期间观察所属任务的取消请求。 */
 };
 
-static_assert(stdexec::stoppable_token<root_stop_token>);
+static_assert(stdexec::stoppable_token<RootStopToken>);
 }  // namespace faio::experimental::detail
 #endif

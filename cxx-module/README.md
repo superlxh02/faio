@@ -1,14 +1,14 @@
 # faio 模块支持
 
-用 `import faio;` 使用稳定 API，也可以按功能单独导入模块。接口源码位于 `cxx-module/`，均为 `.cppm`，与头文件版共用 `include/faio/` 的实现，使用 C++23 编译。
+`cxx-module/` 包含 faio 的 C++20 模块接口（`.cppm`），使用 C++23 编译，底层与头文件版共用 `include/faio/` 实现。入口为 `import faio;`，也可以按功能单独导入子模块。
 
-同一项目、同一构建配置只接入一个模块目标，所有消费者复用编译结果。一个最终程序选择头文件或模块接入中的一种。
+同一项目在同一构建配置下只接入一个模块目标，供各消费目标复用 BMI。单个最终程序在头文件接入与模块接入中二选一。
 
 ## 接入项目
 
-需要 spdlog、CMake 3.28+、Ninja 1.11+ 和支持 C++23 模块的 Clang。`clang++` 与 `clang-scan-deps` 必须来自同一份 LLVM 安装；macOS 使用 Homebrew LLVM，并将其 `bin` 加入 `PATH`。
+环境要求：spdlog、CMake 3.28+、Ninja 1.11+ 以及支持 C++23 模块的编译器。Linux GCC 16.1.1（搭配 CMake 4.3）已通过核心、TLS、进程与反射实验模块的[契约测试](../tests/modules/)。使用 Clang 时，`clang++` 与 `clang-scan-deps` 必须来自同一份 LLVM 安装；macOS 上使用 Homebrew LLVM 并将其 `bin` 目录加入 `PATH`。
 
-将完整 faio 仓库放在应用的 `third_party/faio/`，在应用根目录创建 `CMakeLists.txt`：
+将仓库置于 `third_party/faio/` 后，在应用根目录编写 `CMakeLists.txt`：
 
 ```cmake
 cmake_minimum_required(VERSION 3.28)
@@ -20,7 +20,7 @@ target_link_libraries(my_app PRIVATE faio::module)
 set_target_properties(my_app PROPERTIES CXX_SCAN_FOR_MODULES ON CXX_EXTENSIONS OFF)
 ```
 
-`main.cpp` 可直接采用 [quickstart.cpp](../examples/module/quickstart.cpp)，它通过 `import faio;` 使用协程，成功时返回 0。在应用根目录构建并运行：
+`main.cpp` 可直接拷贝 [examples/module/quickstart.cpp](../examples/module/quickstart.cpp)。配置并运行：
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DFAIO_ENABLE_IO_URING=OFF
@@ -28,57 +28,55 @@ cmake --build build
 ./build/my_app
 ```
 
-示例关闭 io_uring，便于在受限 Linux 容器中运行；Linux 默认开启它，macOS 使用 kqueue。
+上述命令关闭 io_uring 以便在默认 seccomp 容器中运行；Linux 默认启用 io_uring，macOS 使用 kqueue。
 
-使用安装包时，将 `add_subdirectory(...)` 换成 `find_package(faioModules CONFIG REQUIRED)`，链接目标仍为 `faio::module`。配置时用 `CMAKE_PREFIX_PATH` 指向安装前缀，完整命令见[安装与消费示例](../examples/module/README.md#从安装包接入)。消费方会重建 BMI，编译器、标准库和构建配置须与提供方兼容。
+从安装包接入时，将 `add_subdirectory(...)` 改为 `find_package(faioModules CONFIG REQUIRED)`，仍链接 `faio::module`，配置时通过 `CMAKE_PREFIX_PATH` 指定安装前缀（完整命令见 [examples/module/README.md](../examples/module/README.md#从安装包接入)）。消费端会重建 BMI，编译器、标准库与构建配置需与提供方兼容。
 
-## 按功能导入
+## 模块列表
 
-`import faio;` 聚合以下稳定模块，也可以只导入需要的模块：
+`import faio;` 导出以下全部稳定模块，也可按需单独导入：
 
-| 导入 | 提供的接口 |
+| 模块 | 内容 |
 | --- | --- |
-| `import faio.common;` | 错误类型、`expected`，对应 [error.hpp](../include/faio/common/error.hpp) |
-| `import faio.coroutine;` | `task`、`join`、`this_coro` 等协程 API |
-| `import faio.log;` | 日志 |
-| `import faio.io;` | I/O 操作、内存流与双工流 |
-| `import faio.stdio;` | 协程标准流与格式化输出 |
-| `import faio.fs;` | 文件与目录 |
-| `import faio.net;` | 网络 |
-| `import faio.runtime;` | 运行时与 `spawn_blocking` |
-| `import faio.sync;` | 同步原语与通道 |
-| `import faio.time;` | 定时器与时间操作 |
+| `faio.common` | 错误类型、`Expected`、`match`（对应 [error.hpp](../include/faio/common/error.hpp) 与 [match.hpp](../include/faio/common/match.hpp)） |
+| `faio.coroutine` | `Task`、`join`、`select`、`task_group`、`this_coro` 等协程组合 |
+| `faio.log` | 同步日志 |
+| `faio.io` | 缓冲区、流算法、内存流、双工流与原生描述符 |
+| `faio.stdio` | 协程标准流与格式化输出 |
+| `faio.fs` | 文件与目录操作 |
+| `faio.net` | TCP、UDP、Unix 域套接字与地址解析 |
+| `faio.runtime` | 运行时配置、实例与 `spawn_blocking` |
+| `faio.sync` | 协程互斥锁、信号量、条件变量、闩、屏障与 MPSC |
+| `faio.time` | 睡眠、周期定时器与 I/O 超时 |
 
-`util` 和 `blocking` 是内部实现，不提供公共导入入口。导入 `faio.coroutine` 或依赖它的模块时，无需额外包含 `<coroutine>`。
+`util` 和 `blocking` 属于内部实现，不提供公共模块。导入 `faio.coroutine` 或依赖它的模块后，编写协程无需额外包含 `<coroutine>`。
 
-## 可选功能
+## 可选组件
 
-TLS 与异步进程默认关闭，构建时按需开启：
+TLS 与异步进程默认关闭：
 
-| 功能 | CMake 配置 | 单独导入 |
+| 组件 | CMake 选项 | 单独导入 |
 | --- | --- | --- |
-| TLS | `-DFAIO_ENABLE_TLS=ON`，需要 OpenSSL 3.5+ | `import faio.tls;` |
+| TLS | `-DFAIO_ENABLE_TLS=ON`（需 OpenSSL 3.5+） | `import faio.tls;` |
 | 异步进程 | `-DFAIO_ENABLE_PROCESS=ON` | `import faio.process;` |
 
-启用后继续链接 `faio::module`，`import faio;` 会包含对应接口。安装消费可用 `COMPONENTS tls` 或 `COMPONENTS process` 要求包中必须提供该功能；独立的 `faio::module_tls`、`faio::module_process` 目标保留为兼容入口。
+启用后继续链接 `faio::module`，`import faio;` 会自动导出对应接口。使用安装包时可通过 `COMPONENTS tls` 或 `COMPONENTS process` 声明必需组件；`faio::module_tls` 和 `faio::module_process` 保留为兼容目标。
 
 ## Bazel 与 xmake
 
-两种工具均可从源码接入，目标和配置见下表；在仓库中运行示例的命令见[模块示例](../examples/module/README.md#用-bazel-或-xmake-运行)。
+运行示例的命令见 [examples/module/README.md](../examples/module/README.md#用-bazel-或-xmake-运行)。
 
-| 工具 | 核心目标 | 下游配置 |
+| 构建系统 | 目标名 | 下游接入说明 |
 | --- | --- | --- |
-| Bazel | `//cxx-module:faio`，外部依赖使用 `@faio//cxx-module:faio` | [Bzlmod 与模块扫描](../docs/getting-started.md#bazel-下游项目) |
-| xmake | `faio_module` | [源码与安装包接入](../docs/getting-started.md#xmake-下游项目) |
+| Bazel | `//cxx-module:faio`（外部仓用 `@faio//cxx-module:faio`） | [Bazel 下游项目](../docs/getting-started.md#bazel-下游项目) |
+| xmake | `faio_module` | [xmake 下游项目](../docs/getting-started.md#xmake-下游项目) |
 
-## 实验接口
+## 实验模块
 
-实验 API 通过 `import faio.experimental;` 单独导入，需要 Linux、GCC 16.1.x、配套 libstdc++ 16 和 C++26。CMake 构建还需要 4.1+，配置 `-DFAIO_MODULE_ENABLE_EXPERIMENTAL=ON` 并链接 `faio::module_experimental`。该入口受下述 GCC 限制影响。
+实验接口通过 `import faio.experimental;` 单独导入，要求 Linux、GCC 16.1.x、配套 libstdc++ 16 与 C++26。CMake 构建需 4.1+，配置 `-DFAIO_MODULE_ENABLE_EXPERIMENTAL=ON` 并链接 `faio::module_experimental`。
 
-反射代码先包含 `<meta>`；异步入口宏在导入后包含 `<faio-module/entry.hpp>`。execution 默认关闭，锁定的 stdexec 在 GCC 16.1 的模块构建中会触发编译器内部错误；Sender/Receiver 桥接使用头文件版。API 见[实验性接口](../docs/api/experimental.md)，依赖准备见[实验依赖](../scripts/README.md#实验依赖)。
+使用反射前先包含 `<meta>`；异步入口宏在导入后包含 `<faio-module/entry.hpp>`。execution 模块支持默认关闭，锁定的 stdexec 在 GCC 16.1 模块构建中会触发编译器内部错误，Sender/Receiver 桥接请使用头文件版。接口说明见[实验性接口](../docs/api/experimental.md)，依赖准备见 [scripts/README.md](../scripts/README.md#实验依赖)。
 
 ## 已知限制
 
-GCC 16.1.1 构建完整核心模块时，会在 `faio.runtime` 读取 `faio.coroutine` 的 BMI 时报 `Bad file data`；`faio.process` 也可能在读取核心模块时遇到同类错误。完整模块接入使用 Clang 验证。
-
-AppleClang 无法通过当前 CMake 配置扫描模块，macOS 使用 Homebrew LLVM。平台工具链和其他构建命令见[构建指南](../docs/getting-started.md#faio-模块支持)。
+AppleClang 无法通过当前 CMake 模块扫描配置，macOS 需使用 Homebrew LLVM。其余平台工具链说明见[快速开始](../docs/getting-started.md#faio-模块支持)。

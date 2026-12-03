@@ -146,11 +146,11 @@ template <class Text>
 }
 
 /** @brief 在转换字符串字面量时校验端点格式，保留原始文本供运行时构造地址。 */
-class endpoint_literal {
+class EndpointLiteral {
  public:
   /** @brief 非法字面量使调用处产生编译错误。 */
   template <std::size_t Size>
-  consteval endpoint_literal(const char (&text)[Size]) : value_{text, Size - 1} {
+  consteval EndpointLiteral(const char (&text)[Size]) : value_{text, Size - 1} {
     if (text[Size - 1] != '\0' || !valid_endpoint_literal(value_))
       throw "endpoint::from_string expects IPv4:port or [IPv6]:port with port in 0..65535";
   }

@@ -11,7 +11,7 @@
 #pragma push_macro("main")
 #define main(entry_name)                                                                       \
   _Pragma("pop_macro(\"main\")") main]]                                         \
-  faio::task<int> entry_name(int, char**);                                                     \
+  faio::Task<int> entry_name(int, char**);                                                     \
   int main(int faio_argc, char** faio_argv) {                                                  \
     return faio::experimental::detail::run_main<faio::experimental::detail::entry_function_of( \
         ::entry_name)>(faio_argc, faio_argv);                                                  \

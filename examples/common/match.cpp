@@ -10,10 +10,10 @@
 
 /** @brief 检查成功、空值与带条件的分支，并打印选择结果。 */
 int main() {
-  const faio::expected<int> answer{42};
+  const faio::Expected<int> answer{42};
   const int value = faio::match(answer,
                                 faio::ok([](int number) { return number; }),
-                                faio::err([](const faio::error&) { return 0; }));
+                                faio::err([](const faio::Error&) { return 0; }));
 
   const std::optional<int> absent;
   const int fallback = faio::match(

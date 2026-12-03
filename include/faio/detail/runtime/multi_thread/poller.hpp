@@ -17,16 +17,16 @@
 
 namespace faio::runtime::detail {
 /** @brief 运行时服务与调度上下文。 */
-class runtime_context;
+class RuntimeContext;
 
 /** @brief 管理线程池及 shared 的生命周期；worker 对象直接存放在各工作线程的栈上。 */
-class runtime_poller {
+class RuntimePoller {
  public:
   /** @brief 创建共享调度域，再启动并等待所有线程完成本地队列注册。 */
-  explicit runtime_poller(const runtime_config& config, runtime_context* context = nullptr)
+  explicit RuntimePoller(const runtime_config_t& config, RuntimeContext* context = nullptr)
       : shared_(config),
-        workers_started_(static_cast<std::ptrdiff_t>(config._num_workers + 1)),
-        startup_errors_(config._num_workers) {
+        workers_started_(static_cast<std::ptrdiff_t>(config.num_workers_ + 1)),
+        startup_errors_(config.num_workers_) {
 #if defined(FAIO_EXPERIMENTAL_HAS_EXECUTION) && FAIO_EXPERIMENTAL_HAS_EXECUTION
     shared_.external_host().set_context(context);
 #endif
@@ -37,25 +37,25 @@ class runtime_poller {
   }
 
   /** @brief 禁止复制构造运行时 I/O 轮询器。 */
-  runtime_poller(const runtime_poller&) = delete;
+  RuntimePoller(const RuntimePoller&) = delete;
 
   /** @brief 禁止复制赋值。 */
-  runtime_poller& operator=(const runtime_poller&) = delete;
+  RuntimePoller& operator=(const RuntimePoller&) = delete;
 
   /** @brief 根帧全部销毁后关闭调度器；join 保证 shared 比任何本地调度状态活得更久。 */
-  ~runtime_poller() { shutdown(io::shutdown_policy::DRAIN); }
+  ~RuntimePoller() { shutdown(io::ShutdownPolicy::DRAIN); }
 
   /**  @brief 保持工作线程和调度器可运行，直到取消、文件结果发布及关闭流程全部排空。 */
-  void shutdown(io::shutdown_policy policy = io::shutdown_policy::CANCEL_ALL) {
+  void shutdown(io::ShutdownPolicy policy = io::ShutdownPolicy::CANCEL_ALL) {
     if (stopped_)
       return;
 #if defined(FAIO_EXPERIMENTAL_HAS_EXECUTION) && FAIO_EXPERIMENTAL_HAS_EXECUTION
     shared_.external_host().begin_quiescing();
     shared_.external_host().begin_draining();
-    if (policy == io::shutdown_policy::CANCEL_ALL)
+    if (policy == io::ShutdownPolicy::CANCEL_ALL)
       shared_.external_host().request_stop();
 #endif
-    if (policy == io::shutdown_policy::CANCEL_ALL)
+    if (policy == io::ShutdownPolicy::CANCEL_ALL)
       shared_.begin_io_shutdown(policy);
     shared_.wait_for_tasks();
     shared_.blocking().close();
@@ -69,7 +69,7 @@ class runtime_poller {
   }
 
   /** @brief 借用共享组件，供 runtime_context 构造调度/生命周期引用。 */
-  detail::shared* shared() noexcept { return &shared_; }
+  detail::Shared* shared() noexcept { return &shared_; }
 
   /** @brief 外部线程等待所有 worker 析构完毕，包含本地注册注销和 I/O 资源释放。 */
   void wait_for_all() {
@@ -84,7 +84,7 @@ class runtime_poller {
  private:
   /** @brief 启动阶段先注册所有本地队列，再统一进入事件循环，窃取表在运行阶段保持稳定。 */
   void start_workers() {
-    const auto count = shared_.config()._num_workers;
+    const auto count = shared_.config().num_workers_;
     threads_.reserve(count);
     std::size_t launched{};
     std::exception_ptr launch_error;
@@ -98,8 +98,8 @@ class runtime_poller {
 #endif
         const auto index = launched;
         threads_.emplace_back([this, index] {
-          std::optional<worker_affinity_scope> affinity;
-          std::optional<worker> current_worker;
+          std::optional<WorkerAffinityScope> affinity;
+          std::optional<Worker> current_worker;
           try {
 #if defined(FAIO_TEST_WORKER_AFFINITY)
             if (worker_affinity_test_fail_worker.load(std::memory_order_relaxed)
@@ -107,7 +107,7 @@ class runtime_poller {
               throw std::system_error(std::make_error_code(std::errc::operation_not_permitted),
                                       "injected worker affinity binding failure");
 #endif
-            const auto& cpus = shared_.config()._worker_cpus;
+            const auto& cpus = shared_.config().worker_cpus_;
             if (!cpus.empty())
               affinity.emplace(cpus, index);
             current_worker.emplace(shared_, index);
@@ -140,7 +140,7 @@ class runtime_poller {
     }
   }
 
-  detail::shared shared_;      /**< 共享调度域、配置与根任务计数，先构造、最后销毁。 */
+  detail::Shared shared_;      /**< 共享调度域、配置与根任务计数，先构造、最后销毁。 */
   std::latch workers_started_; /**< 全部本地队列注册完成的启动屏障，包含创建线程。 */
   std::latch start_gate_{1};   /**< 主线程收齐错误后单次发布启动决定。 */
   std::vector<std::exception_ptr> startup_errors_; /**< 每线程独占写入，启动屏障后读取。 */

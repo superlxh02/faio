@@ -10,11 +10,9 @@ target_link_libraries(faio_tcp_benchmark PRIVATE faio::faio)
 
 if(TARGET asio::asio)
     add_executable(asio_tcp_benchmark tcp/asio_tcp_benchmark.cpp)
-    target_include_directories(asio_tcp_benchmark PRIVATE ../include)
     target_link_libraries(asio_tcp_benchmark PRIVATE
         asio::asio
-        Threads::Threads
-        spdlog::spdlog)
+        Threads::Threads)
 
     if(WIN32)
         target_link_libraries(asio_tcp_benchmark PRIVATE ws2_32 mswsock)

@@ -9,32 +9,32 @@
 
 namespace faio::detail {
 /** @brief 取得线程中保存的当前任务上下文的只读引用；任务挂起期间以 promise 中保存的状态为准。 */
-inline const task_context& current_task_context() noexcept {
-  return current_thread_context().task_ctx;
+inline const task_context_t& current_task_context() noexcept {
+  return current_thread_context().task_ctx_;
 }
 
 /** @brief 捕获当前任务上下文。 */
-inline task_context capture_task_context() noexcept {
+inline task_context_t capture_task_context() noexcept {
   return current_task_context();
 }
 
 /** @brief 安装任务属性，保留工作线程的服务绑定和当前执行链的剩余预算。 */
-inline void install_task_context(const task_context& context) noexcept {
-  current_thread_context().task_ctx = context;
+inline void install_task_context(const task_context_t& context) noexcept {
+  current_thread_context().task_ctx_ = context;
 }
 
 /** @brief 原生 task 直接进入或返回时恢复上下文；属性值和所有权关系均相同时沿用当前上下文。 */
-inline task_context& restore_native_task_context(const task_context& context) noexcept {
-  auto& active = current_thread_context().task_ctx;
-  const auto& owner = context.cancellation_owner;
-  const auto& current_owner = active.cancellation_owner;
-  if (active.scope != context.scope || active.scheduling != context.scheduling
-      || active.cancellation_policy != context.cancellation_policy
-      || active.stop_token != context.stop_token || current_owner.get() != owner.get()
+inline task_context_t& restore_native_task_context(const task_context_t& context) noexcept {
+  auto& active = current_thread_context().task_ctx_;
+  const auto& owner = context.cancellation_owner_;
+  const auto& current_owner = active.cancellation_owner_;
+  if (active.scope_ != context.scope_ || active.scheduling_ != context.scheduling_
+      || active.cancellation_policy_ != context.cancellation_policy_
+      || active.stop_token_ != context.stop_token_ || current_owner.get() != owner.get()
       || current_owner.owner_before(owner) || owner.owner_before(current_owner)
 #if defined(FAIO_EXPERIMENTAL_HAS_EXECUTION) && FAIO_EXPERIMENTAL_HAS_EXECUTION
-      || active.external_scope.host != context.external_scope.host
-      || active.external_scope.root_state != context.external_scope.root_state
+      || active.external_scope_.host_ != context.external_scope_.host_
+      || active.external_scope_.root_state_ != context.external_scope_.root_state_
 #endif
       ) [[unlikely]] {
     active = context;
@@ -43,7 +43,7 @@ inline task_context& restore_native_task_context(const task_context& context) no
 }
 
 /** @brief 安装完整任务上下文以恢复状态。 */
-inline void restore_task_context(const task_context& context) noexcept {
+inline void restore_task_context(const task_context_t& context) noexcept {
   install_task_context(context);
 }
 
@@ -52,26 +52,26 @@ inline void restore_task_context(const task_context& context) noexcept {
  * @details 从 FIFO、全局队列或窃取路径恢复时，默认将预算补为 64；连续执行私有 fast 链时显式沿用剩余额度。
  *          退出时仅恢复外层预算，支持嵌套驱动和异常退出。
  */
-class cooperative_poll_scope {
+class CooperativePollScope {
  public:
   /** @brief 构造协作轮询作用域。 */
-  cooperative_poll_scope() noexcept : cooperative_poll_scope(cooperative_budget_limit) {}
+  CooperativePollScope() noexcept : CooperativePollScope(cooperative_budget_limit) {}
 
   /** @brief 构造协作轮询作用域。 */
-  explicit cooperative_poll_scope(std::uint16_t initial) noexcept
-      : previous_(current_thread_context().poll.remaining) {
-    current_thread_context().poll.remaining = initial;
+  explicit CooperativePollScope(std::uint16_t initial) noexcept
+      : previous_(current_thread_context().poll_.remaining_) {
+    current_thread_context().poll_.remaining_ = initial;
   }
 
   /** @brief 禁止复制轮询作用域。 */
-  cooperative_poll_scope(const cooperative_poll_scope&) = delete;
+  CooperativePollScope(const CooperativePollScope&) = delete;
   /** @brief 禁止复制赋值。 */
-  cooperative_poll_scope& operator=(const cooperative_poll_scope&) = delete;
+  CooperativePollScope& operator=(const CooperativePollScope&) = delete;
 
   /** @brief 退出作用域时恢复外层协作预算。 */
-  ~cooperative_poll_scope() {
+  ~CooperativePollScope() {
     if (auto* context = try_current_thread_context())
-      context->poll.remaining = previous_;
+      context->poll_.remaining_ = previous_;
   }
 
  private:

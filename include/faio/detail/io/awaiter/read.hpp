@@ -8,42 +8,36 @@
 
 namespace faio::io::detail {
 /**  @brief Read 请求；参数保存在地址稳定的 operation_state 中，挂起前不执行内核操作。 */
-class read_awaiter : public io_registrant_awaiter<read_awaiter> {
-  using base_type =
-      io_registrant_awaiter<read_awaiter>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
+class ReadAwaiter : public IoRegistrantAwaiter<ReadAwaiter, TypedRequest<OperationKind::READ>> {
+  using BaseType = IoRegistrantAwaiter<
+      ReadAwaiter,
+      TypedRequest<OperationKind::READ>>; /**< 共用请求注册等待器的提交、取消和完成握手。 */
 
  public:
   /** @brief 构造读取等待器。 */
-  read_awaiter(native_descriptor fd, void* buffer, std::size_t length, std::uint64_t offset)
-      : base_type{[&] {
-          io_request r;
-          r.kind = operation_kind::READ;
+  ReadAwaiter(NativeDescriptor fd, void* buffer, std::size_t length, std::uint64_t offset)
+      : BaseType{[&] {
+          TypedRequest<OperationKind::READ> r;
 #if defined(_WIN32)
-          r.native_kind = native_handle_kind::WINDOWS_HANDLE;
-          r.bypass_resource_registration = true;
-          r.windows_implicit_cursor = offset == UINT64_MAX;
+          r.native_kind_ = NativeHandleKind::WINDOWS_HANDLE;
+          r.windows_implicit_cursor_ = offset == UINT64_MAX;
 #endif
-          r.fd = fd;
-          r.buffer = buffer;
-          r.length = length;
-          r.offset = offset;
+          r.fd_ = fd;
+          r.buffer_ = buffer;
+          r.length_ = length;
+          r.offset_ = offset;
           return r;
         }()} {
   }
 
   /** @brief 构造读取等待器。 */
-  read_awaiter(resource_ptr resource, void* buffer, std::size_t length, std::uint64_t offset)
-      : read_awaiter{resource ? resource->fd() : -1, buffer, length, offset} {
-    this->request_.resource = std::move(resource);
+  ReadAwaiter(ResourcePtr resource, void* buffer, std::size_t length, std::uint64_t offset)
+      : ReadAwaiter{resource ? resource->fd() : -1, buffer, length, offset} {
+    this->operation_.resource_ = std::move(resource);
   }
 
   /** @brief 取得异步操作结果。 */
-  auto await_resume() const noexcept -> expected<std::size_t> {
-    if (this->_user_data.result < 0)
-      return std::unexpected{decode_io_error(static_cast<int>(-this->_user_data.result),
-                                             this->_user_data.transferred)};
-    return static_cast<std::size_t>(this->_user_data.result);
-  }
+  auto await_resume() const noexcept -> Expected<std::size_t> { return this->completion_result(); }
 };
 }  // namespace faio::io::detail
 
@@ -51,6 +45,6 @@ namespace faio::io {
 /**  @brief 操作工厂与等待器在同一头文件中定义，按需包含即可，无需引入其他 I/O 操作。 */
 template <class F>
 inline auto read(F fd, void* buffer, std::size_t length, std::uint64_t offset = UINT64_MAX) {
-  return detail::read_awaiter{std::move(fd), buffer, length, offset};
+  return detail::ReadAwaiter{std::move(fd), buffer, length, offset};
 }
 }  // namespace faio::io

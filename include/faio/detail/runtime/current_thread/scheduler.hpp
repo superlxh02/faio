@@ -13,16 +13,16 @@
 #include <optional>
 
 namespace faio::runtime::detail {
-using current_thread_scheduler = domain_scheduler;
+using CurrentThreadScheduler = DomainScheduler;
 
 /** @brief 持有驱动锁的唯一消费者，借用共享调度域提供的队列和发布协议。 */
-class current_thread_owner_scheduler {
+class CurrentThreadOwnerScheduler {
  public:
   /**
    * @brief 普通轮次直接领取本地任务，本地为空时转移一批远程任务。
    * @details 到期的远程检查、定向任务和耗尽的协作预算由既定调度策略处理。
    */
-  static std::optional<std::coroutine_handle<>> next(local_scheduler& local, bool check_remote) {
+  static std::optional<std::coroutine_handle<>> next(LocalScheduler& local, bool check_remote) {
     assert(local.domain_.num_workers() == 1);
     if (check_remote || local.private_global_check_pending_ || !local.private_queue_.empty()
         || local.execution_budget_.exhausted())
@@ -44,7 +44,7 @@ class current_thread_owner_scheduler {
    *          一次发布环形队列尾部；维持返回项选择、批次上限和本地 FIFO 顺序的既定规则。
    */
   static std::optional<std::coroutine_handle<>> import_batch(
-      global_ready_queue& remote, domain_scheduler::local_queue_type& local) {
+      GlobalReadyQueue& remote, DomainScheduler::LocalQueueType& local) {
     if (remote.empty())
       return std::nullopt;
 

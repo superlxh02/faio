@@ -14,8 +14,8 @@
 namespace faio::experimental {
 namespace detail {
 /** @brief 校验反射注解中的运行时选项。 */
-consteval runtime_options checked_annotation(runtime_options options) {
-  if (const auto error = validate_options(options); error != options_error::NONE)
+consteval runtime_options_t checked_annotation(runtime_options_t options) {
+  if (const auto error = validate_options(options); error != OptionsError::NONE)
     throw options_error_message(error);
   return options;
 }
@@ -23,13 +23,13 @@ consteval runtime_options checked_annotation(runtime_options options) {
 
 /** @brief 读取实体的运行时选项注解，未注解时采用默认值。 */
 template <std::meta::info Entity>
-consteval runtime_options runtime_options_of() {
-  const auto annotations = std::meta::annotations_of_with_type(Entity, ^^runtime_options);
+consteval runtime_options_t runtime_options_of() {
+  const auto annotations = std::meta::annotations_of_with_type(Entity, ^^runtime_options_t);
   if (annotations.size() > 1)
-    throw "faio experimental: duplicate runtime_options";
-  return detail::checked_annotation(annotations.empty()
-                                        ? runtime_options{}
-                                        : std::meta::extract<runtime_options>(annotations.front()));
+    throw "faio experimental: duplicate runtime_options_t";
+  return detail::checked_annotation(
+      annotations.empty() ? runtime_options_t{}
+                          : std::meta::extract<runtime_options_t>(annotations.front()));
 }
 }  // namespace faio::experimental
 #endif

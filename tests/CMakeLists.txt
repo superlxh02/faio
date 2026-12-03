@@ -1,21 +1,13 @@
 add_executable(faio_unit_tests
+        test_common.cpp
         test_coroutine.cpp
-        test_coroutine_awaiter.cpp
-        test_stop_boundary.cpp
-        test_runtime.cpp
-        test_sync.cpp
+        test_fs.cpp
         test_io.cpp
-        test_shared_task.cpp
-        test_early_race.cpp
-        test_coroutine_on.cpp
-        test_stream.cpp
-        test_serial_domain.cpp
-        test_async_sequence.cpp
-        test_match.cpp
-        test_stdio.cpp
-        test_stdio_format.cpp
         test_log.cpp
-        test_net.cpp)
+        test_net.cpp
+        test_runtime.cpp
+        test_stdio.cpp
+        test_sync.cpp)
 target_link_libraries(faio_unit_tests PRIVATE faio::faio GTest::gtest_main)
 add_test(NAME faio_unit_tests COMMAND faio_unit_tests)
 set_tests_properties(faio_unit_tests PROPERTIES TIMEOUT 60 LABELS unit)

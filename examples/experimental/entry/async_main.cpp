@@ -20,7 +20,7 @@ namespace {
  * @param value 该项任务要交付的整数。
  * @return 恢复执行后得到的值。
  */
-faio::task<int> calculate(int value) {
+faio::Task<int> calculate(int value) {
   co_await faio::this_coro::yield();
   co_return value;
 }
@@ -34,7 +34,7 @@ faio::task<int> calculate(int value) {
  * @details 注解生成程序入口，将命令行参数交给此协程，并把 co_return 的整数用作退出状态。
  * 称呼借用命令行存储，使用范围限定在入口任务内。
  */
-[[= faio::experimental::main(app)]] faio::task<int> app(int argc, char** argv) {
+[[= faio::experimental::main(app)]] faio::Task<int> app(int argc, char** argv) {
   if (argc > 2 || (argc == 2 && std::string_view{argv[1]}.empty())) {
     faio::log::logger().error("用法：{} [称呼]", argv[0]);
     co_return 2;

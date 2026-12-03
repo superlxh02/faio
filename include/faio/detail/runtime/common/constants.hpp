@@ -6,11 +6,11 @@
 #include <cstddef>
 
 namespace faio::runtime::detail {
-static inline constexpr std::size_t MAX_LEVEL{6uz};
-static inline constexpr std::size_t SLOT_SIZE{64uz};
+static inline constexpr std::size_t max_level{6uz};
+static inline constexpr std::size_t slot_size{64uz};
 /** @brief 槽位数量以 2 为底的对数。 */
-static inline constexpr std::size_t SLOT_SHIFT{6uz};
+static inline constexpr std::size_t slot_shift{6uz};
 /** @brief 槽位索引的位掩码。 */
-static inline constexpr std::size_t SLOT_MASK{SLOT_SIZE - 1uz};
-static inline constexpr std::size_t LOCAL_QUEUE_CAPACITY{256uz};
+static inline constexpr std::size_t slot_mask{slot_size - 1uz};
+static inline constexpr std::size_t local_queue_capacity{256uz};
 }  // namespace faio::runtime::detail

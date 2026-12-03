@@ -19,7 +19,7 @@ inline int sync_descriptor_native(int descriptor, bool data_only) noexcept {
 #endif
 
 /** @brief 根据平台能力同步文件描述符。 */
-inline expected<void> sync_descriptor(int descriptor, bool data_only) noexcept {
+inline Expected<void> sync_descriptor(int descriptor, bool data_only) noexcept {
   int result;
   do {
     result = sync_descriptor_native(descriptor, data_only);

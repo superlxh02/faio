@@ -8,15 +8,15 @@ export module faio.sync;
 export import faio.coroutine;
 
 export namespace faio::sync {
-using ::faio::sync::barrier;
-using ::faio::sync::basic_barrier;
-using ::faio::sync::basic_condition_variable;
-using ::faio::sync::basic_latch;
-using ::faio::sync::basic_mutex;
-using ::faio::sync::basic_semaphore;
-using ::faio::sync::condition_variable;
-using ::faio::sync::latch;
-using ::faio::sync::mpsc;
-using ::faio::sync::mutex;
-using ::faio::sync::semaphore;
+using ::faio::sync::Barrier;
+using ::faio::sync::BasicBarrier;
+using ::faio::sync::BasicConditionVariable;
+using ::faio::sync::BasicLatch;
+using ::faio::sync::BasicMutex;
+using ::faio::sync::BasicSemaphore;
+using ::faio::sync::ConditionVariable;
+using ::faio::sync::Latch;
+using ::faio::sync::Mpsc;
+using ::faio::sync::Mutex;
+using ::faio::sync::Semaphore;
 }  // namespace faio::sync
